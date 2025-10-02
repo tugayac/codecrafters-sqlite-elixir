@@ -4,10 +4,12 @@ defmodule CLI do
   import Bitwise, only: [<<<: 2, >>>: 2]
 
   @page_size_offset 16
-  @page_header_offset 100
-  @num_cells_offset @page_header_offset + 3
-  @cell_pointer_array_offset @page_header_offset + 8
+  @first_page_header_offset 100
+  @num_cells_offset 3
+  @cell_pointer_array_offset 8
 
+  # Super useful website for grokking the SQLite file format:
+  # https://www.sqlite.org/fileformat.html
   def main(args) do
     case args do
       [database_file_path, command] ->
@@ -18,36 +20,67 @@ defmodule CLI do
     end
   end
 
-  # Super useful website for grokking the SQLite file format:
-  # https://www.sqlite.org/fileformat.html
+  # Print DB information.
   defp command(".dbinfo", opts) do
     database_file_path = Keyword.fetch!(opts, :database_file_path)
-
     file = File.open!(database_file_path, [:read, :binary])
 
-    # Skip the first 16 bytes of the header
-    :file.position(file, @page_size_offset)
-    <<page_size::16>> = IO.binread(file, 2)
+    page_size = db_page_size(file)
     IO.puts("database page size: #{page_size}")
 
     num_tables = sqlite_schema_num_cells(file)
     IO.puts("number of tables: #{num_tables}")
   end
 
+  # Print a list of all the tables in the DB file.
   defp command(".tables", opts) do
     database_file_path = Keyword.fetch!(opts, :database_file_path)
-
     file = File.open!(database_file_path, [:read, :binary])
+    rows = read_sqlite_schema_table_cells(file)
 
-    read_sqlite_schema_cells(file)
+    Enum.each(rows, fn ["table", _, table_name | _] -> IO.write("#{table_name} ") end)
   end
 
-  defp read_sqlite_schema_cells(file) do
+  # Execute a given SQL command.
+  defp command(sql, opts) do
+    database_file_path = Keyword.fetch!(opts, :database_file_path)
+    file = File.open!(database_file_path, [:read, :binary])
+    {:ok, table_name} = Parser.parse(sql)
+
+    count = find_rootpage_for_table(file, table_name)
+    IO.puts(count)
+  end
+
+  defp db_page_size(file) do
+    # Skip the first 16 bytes of the header
+    :file.position(file, @page_size_offset)
+    <<page_size::16>> = IO.binread(file, 2)
+
+    page_size
+  end
+
+  defp find_rootpage_for_table(file, table_name) do
+    rows = read_sqlite_schema_table_cells(file)
+
+    rootpage =
+      Enum.find_value(rows, nil, fn
+        ["table", _, ^table_name, <<rootpage>> | _] -> rootpage
+        _ -> false
+      end)
+
+    page_size = db_page_size(file)
+
+    sqlite_schema_num_cells(file, (rootpage - 1) * page_size)
+  end
+
+  # Retrieves the cells that contain table definitions.
+  defp read_sqlite_schema_table_cells(file, page_offset \\ @first_page_header_offset) do
     num_cells = sqlite_schema_num_cells(file)
 
     0..(num_cells - 1)
-    |> Enum.map(fn cell_idx ->
-      byte_offset = cell_idx * 2
+    |> Stream.map(fn cell_idx ->
+      byte_offset = cell_idx * 2 + @cell_pointer_array_offset + page_offset
+
       cell_content_area_offset = get_cell_content_offset(file, byte_offset)
 
       # Move pointer to the start of the cell content area
@@ -58,22 +91,30 @@ defmodule CLI do
       # bytes. The record size includes the size of the header
       # and contents of a cell.
       # We ignore this for now.
-      {varint_size_bytes, _record_size_bytes} = get_varint(file)
+      {record_size_bytes, _record_size_bytes} = get_varint(file)
 
       {:ok, start_of_rowid_varint} =
-        :file.position(file, cell_content_area_offset + varint_size_bytes)
+        :file.position(file, cell_content_area_offset + record_size_bytes)
 
       # The second varint tells us the rowid of the record.
       # We ignore this for now.
-      {varint_size_bytes, _rowid} = get_varint(file)
+      {rowid_size_bytes, _rowid} = get_varint(file)
+
+      # record_size_bytes + rowid_size_bytes form the cell header
 
       {:ok, start_of_record_header} =
-        :file.position(file, start_of_rowid_varint + varint_size_bytes)
+        :file.position(file, start_of_rowid_varint + rowid_size_bytes)
 
-      read_sqlite_schema_table_names(file, start_of_record_header)
+      start_of_record_header
+    end)
+    |> Stream.map(fn start_of_record_header ->
+      read_sqlite_schema_row(file, start_of_record_header)
+    end)
+    |> Stream.map(fn
+      ["table" | _] = row -> row
+      _ -> nil
     end)
     |> Enum.reject(&is_nil/1)
-    |> Enum.each(&IO.write(&1 <> " "))
   end
 
   # Let K be the number of cells on the btree. The cell pointer array
@@ -82,7 +123,7 @@ defmodule CLI do
   # with the smallest key) first and the right-most cell (the cell with
   # the largest key) last.
   defp get_cell_content_offset(file, byte_offset) do
-    :file.position(file, @cell_pointer_array_offset + byte_offset)
+    :file.position(file, byte_offset)
     <<cell_content_offset::16>> = IO.binread(file, 2)
 
     cell_content_offset
@@ -91,49 +132,29 @@ defmodule CLI do
   # Returns the number of cells recorded in the SQLite database file
   # Since we are only dealing with tables and no indexes, the number
   # of cells is the same as the number of tables.
-  defp sqlite_schema_num_cells(file) do
-    :file.position(file, @num_cells_offset)
+  #
+  # The first page of the database file starts at byte offset 100. Data
+  # before byte offset 100 is metadata about the SQLite DB file itself.
+  defp sqlite_schema_num_cells(file, page_offset \\ @first_page_header_offset) do
+    :file.position(file, page_offset + @num_cells_offset)
     <<num_cells::16>> = IO.binread(file, 2)
 
     num_cells
   end
 
-  # Varints can be anywhere between 1 to 9 bytes long.
-  # The first 8 bytes of a varint have the MSB used as
-  # a continuation bit. If the MSB is 1, then the varint
-  # continues in the next byte. If the MSB is 0, then
-  # this is the last byte of the varint. The 9th byte
-  # of a varint uses all 8 bits to encode the value.
-  defp get_varint(file) do
-    Stream.repeatedly(fn -> IO.binread(file, 1) end)
-    |> Enum.reduce_while({0, 0}, fn
-      <<part>>, {8, acc} ->
-        {:halt, {9, (acc <<< 8) + part}}
-
-      <<0::1, part::7>>, {bytes, acc} ->
-        {:halt, {bytes + 1, (acc <<< 7) + part}}
-
-      <<1::1, part::7>>, {bytes, acc} ->
-        {:cont, {bytes + 1, (acc <<< 7) + part}}
-    end)
-  end
-
-  defp read_sqlite_schema_table_names(file, start_of_record_header) do
-    {:ok, serial_types, record_header_size_bytes} = cell_record_header(file)
+  defp read_sqlite_schema_row(file, start_of_record_header) do
+    {:ok, serial_types, record_header_size_bytes} = cell_payload_record_header(file)
 
     record_payload_start_position = start_of_record_header + record_header_size_bytes
 
-    case get_row(file, serial_types, record_payload_start_position) do
-      ["table", _, table_name | _] -> table_name
-      _ -> nil
-    end
+    get_row(file, serial_types, record_payload_start_position)
   end
 
-  defp cell_record_header(file) do
+  defp cell_payload_record_header(file) do
     {:ok, current_position} = :file.position(file, :cur)
 
-    # The record header size includes the size of the header
-    # itself as well.
+    # The record header size includes the size of the varint_size_bytes
+    # as well.
     {varint_size_bytes, record_header_size_bytes} = get_varint(file)
     remaining_header_bytes = record_header_size_bytes - varint_size_bytes
 
@@ -186,6 +207,26 @@ defmodule CLI do
       n when n >= 13 and rem(n, 2) == 1 -> (n - 13) >>> 1
       _ -> 0
     end
+  end
+
+  # Varints can be anywhere between 1 to 9 bytes long.
+  # The first 8 bytes of a varint have the MSB used as
+  # a continuation bit. If the MSB is 1, then the varint
+  # continues in the next byte. If the MSB is 0, then
+  # this is the last byte of the varint. The 9th byte
+  # of a varint uses all 8 bits to encode the value.
+  defp get_varint(file) do
+    Stream.repeatedly(fn -> IO.binread(file, 1) end)
+    |> Enum.reduce_while({0, 0}, fn
+      <<part>>, {8, acc} ->
+        {:halt, {9, (acc <<< 8) + part}}
+
+      <<0::1, part::7>>, {bytes, acc} ->
+        {:halt, {bytes + 1, (acc <<< 7) + part}}
+
+      <<1::1, part::7>>, {bytes, acc} ->
+        {:cont, {bytes + 1, (acc <<< 7) + part}}
+    end)
   end
 
   # Based on https://www.sqlite.org/fileformat2.html#record_format
