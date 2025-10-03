@@ -32,9 +32,10 @@ defmodule Parser do
     end
   end
 
-  defp parse_statement([{:keyword, :select}, {:column_name, column_name} | rest]) do
-    with {:ok, table_name, rest} <- parse_table_name(rest) do
-      {:ok, %Select{columns: [column_name], from: table_name}, rest}
+  defp parse_statement([{:keyword, :select} | rest]) do
+    with {:ok, columns, rest} <- parse_select_columns(rest),
+         {:ok, table_name, rest} <- parse_table_name(rest) do
+      {:ok, %Select{columns: columns, from: table_name}, rest}
     end
   end
 
@@ -42,6 +43,16 @@ defmodule Parser do
     {columns, rest} = parse_create_table_columns(rest, [])
 
     {:ok, %CreateTable{table_name: table_name, columns: columns}, rest}
+  end
+
+  defp parse_select_columns(tokens) do
+    Enum.reduce_while(tokens, {[], tokens}, fn
+      _, {columns, [{:column_name, column_name} | rest]} ->
+        {:cont, {[column_name | columns], rest}}
+
+      _, {columns, rest} ->
+        {:halt, {:ok, Enum.reverse(columns), rest}}
+    end)
   end
 
   defp parse_table_name([{:keyword, :from}, {:table_name, table_name} | rest]),

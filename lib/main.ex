@@ -55,7 +55,7 @@ defmodule CLI do
         |> get_number_of_rows_for_table(table_name)
         |> IO.puts()
 
-      {:ok, %Select{columns: [column_name], from: table_name}} ->
+      {:ok, %Select{columns: select_columns, from: table_name}} ->
         [_, _, _, <<rootpage>>, create_table_sql] =
           file
           |> read_table_cells()
@@ -64,19 +64,38 @@ defmodule CLI do
             _ -> false
           end)
 
-        {:ok, %CreateTable{table_name: ^table_name, columns: columns}} =
+        {:ok, %CreateTable{table_name: ^table_name, columns: all_columns}} =
           Parser.parse(create_table_sql)
 
-        col_index =
-          Enum.find_index(columns, fn
-            {^column_name, _col_type} -> true
-            _ -> false
+        col_indices =
+          all_columns
+          |> Enum.with_index()
+          |> Enum.reduce_while({[], select_columns}, fn
+            {{column_name, _col_type}, col_index}, {col_indices, [selected_column | rest]}
+            when column_name == selected_column ->
+              {:cont, {[col_index | col_indices], rest}}
+
+            _, {col_indices, []} ->
+              {:halt, {col_indices, []}}
+
+            _, {col_indices, rest} ->
+              {:cont, {col_indices, rest}}
           end)
+          |> elem(0)
+          |> Enum.reverse()
+
+        # Note: If `id` (i.e. the rowid) is one of the selected columns, no value is currently
+        # returned. That's because SQLite treats the rowid in a "special" way: If the first column
+        # is the rowid, then the serial type of that column is 0, which means "NULL". However, that
+        # value is not stored in the cell payload. Instead, it has to be grabbed from the cell
+        # header, which isn't implemented yet!
 
         file
         |> read_table_cells(%{page: rootpage})
-        |> Enum.map(fn row ->
-          Enum.at(row, col_index)
+        |> Stream.map(fn row ->
+          col_indices
+          |> Stream.map(fn col_index -> Enum.at(row, col_index) end)
+          |> Enum.intersperse("|")
         end)
         |> Enum.each(&IO.puts/1)
     end

@@ -47,7 +47,12 @@ defmodule Lexer do
   end
 
   defp do_tokenize(<<whitespace, rest::binary>>, acc, state)
-       when whitespace in [?\s, ?\t, ?\r, ?\n, ?,] do
+       when whitespace in [?\s, ?\t, ?\r, ?\n] do
+    do_tokenize(rest, acc, state)
+  end
+
+  defp do_tokenize(<<special_char, rest::binary>>, acc, state)
+       when special_char in [?,] do
     do_tokenize(rest, acc, state)
   end
 
@@ -55,36 +60,39 @@ defmodule Lexer do
     do_tokenize(rest, [{:keyword, :create_table} | acc], state)
   end
 
-  defp do_tokenize("SELECT" <> rest, acc, state) do
-    do_tokenize(rest, [{:keyword, :select} | acc], state)
+  defp do_tokenize(<<select::binary-size(6), rest::binary>>, acc, state)
+       when select in ["select", "SELECT"] do
+    do_tokenize(rest, [{:keyword, :select} | acc], [:in_select | state])
   end
 
-  defp do_tokenize("select" <> rest, acc, state) do
-    do_tokenize("SELECT" <> rest, acc, state)
-  end
-
-  defp do_tokenize("COUNT(*)" <> rest, acc, state) do
+  defp do_tokenize(<<count::binary-size(8), rest::binary>>, acc, state)
+       when count in ["count(*)", "COUNT(*)"] do
     do_tokenize(rest, [{:keyword, :count_all} | acc], state)
   end
 
-  defp do_tokenize("count(*)" <> rest, acc, state) do
-    do_tokenize("COUNT(*)" <> rest, acc, state)
+  defp do_tokenize(<<from::binary-size(4), rest::binary>>, acc, state)
+       when from in ["from", "FROM"] do
+    new_state =
+      case state do
+        [:in_select | rest] -> rest
+        _ -> state
+      end
+
+    do_tokenize(rest, [{:keyword, :from} | acc], new_state)
   end
 
-  defp do_tokenize("FROM" <> rest, acc, state) do
-    do_tokenize(rest, [{:keyword, :from} | acc], state)
-  end
-
-  defp do_tokenize("from" <> rest, acc, state) do
-    do_tokenize("FROM" <> rest, acc, state)
+  defp do_tokenize("id integer primary key autoincrement" <> rest, acc, [:in_paren | _] = state) do
+    do_tokenize(rest, [{:column, "id", "integer"} | acc], state)
   end
 
   defp do_tokenize("id integer primary key" <> rest, acc, [:in_paren | _] = state) do
     do_tokenize(rest, [{:column, "id", "integer"} | acc], state)
   end
 
-  defp do_tokenize("id integer primary key autoincrement" <> rest, acc, [:in_paren | _] = state) do
-    do_tokenize(rest, [{:column, "id", "integer"} | acc], state)
+  defp do_tokenize(string, acc, [:in_select | _] = state) do
+    {column_name, rest} = take_while_identifier(string, "")
+
+    do_tokenize(rest, [{:column_name, column_name} | acc], state)
   end
 
   defp do_tokenize(string, acc, [:in_paren | _] = state) do

@@ -28,6 +28,18 @@ defmodule ParserTest do
     end
   end
 
+  describe "multi select columns" do
+    test "parses SELECT name, color FROM apples;" do
+      assert {:ok, %Select{columns: ["name", "color"], from: "apples"}} ==
+               Parser.parse("SELECT name, color FROM apples;")
+    end
+
+    test "parses select age, name from users;" do
+      assert {:ok, %Select{columns: ["age", "name"], from: "users"}} ==
+               Parser.parse("select age, name from users;")
+    end
+  end
+
   describe "create table" do
     test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)" do
       expected_ast = %CreateTable{
