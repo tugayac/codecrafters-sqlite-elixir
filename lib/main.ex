@@ -68,21 +68,13 @@ defmodule CLI do
           Parser.parse(create_table_sql)
 
         col_indices =
-          all_columns
-          |> Enum.with_index()
-          |> Enum.reduce_while({[], select_columns}, fn
-            {{column_name, _col_type}, col_index}, {col_indices, [selected_column | rest]}
-            when column_name == selected_column ->
-              {:cont, {[col_index | col_indices], rest}}
-
-            _, {col_indices, []} ->
-              {:halt, {col_indices, []}}
-
-            _, {col_indices, rest} ->
-              {:cont, {col_indices, rest}}
+          select_columns
+          |> Stream.map(fn selected_column ->
+            Enum.find_index(all_columns, fn
+              {^selected_column, _col_type} -> true
+              _ -> false
+            end)
           end)
-          |> elem(0)
-          |> Enum.reverse()
 
         # Note: If `id` (i.e. the rowid) is one of the selected columns, no value is currently
         # returned. That's because SQLite treats the rowid in a "special" way: If the first column
