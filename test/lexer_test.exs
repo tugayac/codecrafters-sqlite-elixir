@@ -1,0 +1,79 @@
+defmodule LexerTest do
+  use ExUnit.Case
+
+  describe "table row counts" do
+    test "SELECT COUNT(*) FROM table_name;" do
+      expected_tokens = [
+        {:keyword, :select},
+        {:keyword, :count_all},
+        {:keyword, :from},
+        {:table_name, "table_name"},
+        :semicolon,
+        :eof
+      ]
+
+      assert expected_tokens == Lexer.tokenize("SELECT COUNT(*) FROM table_name;")
+    end
+
+    test "select count(*) from table_name;" do
+      expected_tokens = [
+        {:keyword, :select},
+        {:keyword, :count_all},
+        {:keyword, :from},
+        {:table_name, "table_name"},
+        :semicolon,
+        :eof
+      ]
+
+      assert expected_tokens == Lexer.tokenize("select count(*) from table_name;")
+    end
+  end
+
+  describe "single select column" do
+    test "SELECT name FROM apples;" do
+      expected_tokens = [
+        {:keyword, :select},
+        {:column_name, "name"},
+        {:keyword, :from},
+        {:table_name, "apples"},
+        :semicolon,
+        :eof
+      ]
+
+      assert expected_tokens == Lexer.tokenize("SELECT name FROM apples;")
+    end
+
+    test "select age from users;" do
+      expected_tokens = [
+        {:keyword, :select},
+        {:column_name, "age"},
+        {:keyword, :from},
+        {:table_name, "users"},
+        :semicolon,
+        :eof
+      ]
+
+      assert expected_tokens == Lexer.tokenize("select age from users;")
+    end
+  end
+
+  describe "create table" do
+    test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)" do
+      expected_tokens = [
+        {:keyword, :create_table},
+        {:table_name, "apples"},
+        :open_paren,
+        {:column, "id", "integer"},
+        {:column, "name", "text"},
+        {:column, "color", "text"},
+        :close_paren,
+        :eof
+      ]
+
+      assert expected_tokens ==
+               Lexer.tokenize(
+                 "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)"
+               )
+    end
+  end
+end

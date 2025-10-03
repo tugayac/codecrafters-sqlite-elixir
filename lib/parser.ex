@@ -9,23 +9,52 @@ defmodule Parser do
   Currently only returns which table to get the counts from.
   """
 
+  defmodule Select do
+    defstruct [:columns, :from]
+  end
+
+  defmodule CreateTable do
+    defstruct [:table_name, :columns]
+  end
+
   def parse(sql) when is_binary(sql) do
     tokens = Lexer.tokenize(sql)
 
-    with {:ok, table_name, rest} <- parse_select_statement(tokens),
+    with {:ok, table_name, rest} <- parse_statement(tokens),
          :ok <- expect_eof_or_semicolon(rest) do
       {:ok, table_name}
     end
   end
 
-  defp parse_select_statement([{:keyword, :select}, {:keyword, :count_all} | rest]) do
+  defp parse_statement([{:keyword, :select}, {:keyword, :count_all} | rest]) do
     with {:ok, table_name, rest} <- parse_table_name(rest) do
-      {:ok, table_name, rest}
+      {:ok, %Select{columns: [:count_all], from: table_name}, rest}
     end
+  end
+
+  defp parse_statement([{:keyword, :select}, {:column_name, column_name} | rest]) do
+    with {:ok, table_name, rest} <- parse_table_name(rest) do
+      {:ok, %Select{columns: [column_name], from: table_name}, rest}
+    end
+  end
+
+  defp parse_statement([{:keyword, :create_table}, {:table_name, table_name} | rest]) do
+    {columns, rest} = parse_create_table_columns(rest, [])
+
+    {:ok, %CreateTable{table_name: table_name, columns: columns}, rest}
   end
 
   defp parse_table_name([{:keyword, :from}, {:table_name, table_name} | rest]),
     do: {:ok, table_name, rest}
+
+  defp parse_create_table_columns([:open_paren | tokens], []),
+    do: parse_create_table_columns(tokens, [])
+
+  defp parse_create_table_columns([{:column, column_name, column_type} | rest], columns),
+    do: parse_create_table_columns(rest, [{column_name, column_type} | columns])
+
+  defp parse_create_table_columns([:close_paren | rest], columns),
+    do: {Enum.reverse(columns), rest}
 
   defp expect_eof_or_semicolon([:eof]), do: :ok
   defp expect_eof_or_semicolon([:semicolon, :eof]), do: :ok

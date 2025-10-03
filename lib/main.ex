@@ -3,6 +3,9 @@ defmodule CLI do
 
   import Bitwise, only: [<<<: 2, >>>: 2]
 
+  alias Parser.CreateTable
+  alias Parser.Select
+
   @page_size_offset 16
   @first_page_header_offset 100
   @num_cells_offset 3
@@ -36,7 +39,7 @@ defmodule CLI do
   defp command(".tables", opts) do
     database_file_path = Keyword.fetch!(opts, :database_file_path)
     file = File.open!(database_file_path, [:read, :binary])
-    rows = read_sqlite_schema_table_cells(file)
+    rows = read_table_cells(file)
 
     Enum.each(rows, fn ["table", _, table_name | _] -> IO.write("#{table_name} ") end)
   end
@@ -45,10 +48,38 @@ defmodule CLI do
   defp command(sql, opts) do
     database_file_path = Keyword.fetch!(opts, :database_file_path)
     file = File.open!(database_file_path, [:read, :binary])
-    {:ok, table_name} = Parser.parse(sql)
 
-    count = find_rootpage_for_table(file, table_name)
-    IO.puts(count)
+    case Parser.parse(sql) do
+      {:ok, %Select{columns: [:count_all], from: table_name}} ->
+        file
+        |> get_number_of_rows_for_table(table_name)
+        |> IO.puts()
+
+      {:ok, %Select{columns: [column_name], from: table_name}} ->
+        [_, _, _, <<rootpage>>, create_table_sql] =
+          file
+          |> read_table_cells()
+          |> Enum.find_value(fn
+            ["table", _, ^table_name | _] = row -> row
+            _ -> false
+          end)
+
+        {:ok, %CreateTable{table_name: ^table_name, columns: columns}} =
+          Parser.parse(create_table_sql)
+
+        col_index =
+          Enum.find_index(columns, fn
+            {^column_name, _col_type} -> true
+            _ -> false
+          end)
+
+        file
+        |> read_table_cells(%{page: rootpage})
+        |> Enum.map(fn row ->
+          Enum.at(row, col_index)
+        end)
+        |> Enum.each(&IO.puts/1)
+    end
   end
 
   defp db_page_size(file) do
@@ -59,8 +90,8 @@ defmodule CLI do
     page_size
   end
 
-  defp find_rootpage_for_table(file, table_name) do
-    rows = read_sqlite_schema_table_cells(file)
+  defp get_number_of_rows_for_table(file, table_name) do
+    rows = read_table_cells(file)
 
     rootpage =
       Enum.find_value(rows, nil, fn
@@ -74,8 +105,22 @@ defmodule CLI do
   end
 
   # Retrieves the cells that contain table definitions.
-  defp read_sqlite_schema_table_cells(file, page_offset \\ @first_page_header_offset) do
-    num_cells = sqlite_schema_num_cells(file)
+  defp read_table_cells(file, opts \\ %{}) do
+    page = Map.get(opts, :page, 1)
+
+    page_size =
+      if page > 1 do
+        db_page_size(file)
+      end
+
+    page_offset =
+      if page == 1 do
+        @first_page_header_offset
+      else
+        (page - 1) * page_size
+      end
+
+    num_cells = sqlite_schema_num_cells(file, page_offset)
 
     0..(num_cells - 1)
     |> Stream.map(fn cell_idx ->
@@ -83,36 +128,39 @@ defmodule CLI do
 
       cell_content_area_offset = get_cell_content_offset(file, byte_offset)
 
+      cell_content_area_offset =
+        if page == 1 do
+          # The first page starts at byte offset 100, however all the byte offsets
+          # in the file in page 1 are absolute, so we can't use the same relative
+          # offset calculation for page 1...
+          cell_content_area_offset
+        else
+          cell_content_area_offset + page_offset
+        end
+
       # Move pointer to the start of the cell content area
       # so we can start reading cell contents
       :file.position(file, cell_content_area_offset)
 
-      # The first varint tells us the size of the record, in
-      # bytes. The record size includes the size of the header
-      # and contents of a cell.
-      # We ignore this for now.
-      {record_size_bytes, _record_size_bytes} = get_varint(file)
+      # The first varint tells us the size of the payload, in
+      # bytes. The payload is the header + body of the record.
+      # Bytes of this varint + the rowid are NOT included in
+      # the payload size.
+      {varint_bytes, _payload_size_bytes} = get_varint(file)
 
       {:ok, start_of_rowid_varint} =
-        :file.position(file, cell_content_area_offset + record_size_bytes)
+        :file.position(file, cell_content_area_offset + varint_bytes)
 
       # The second varint tells us the rowid of the record.
-      # We ignore this for now.
-      {rowid_size_bytes, _rowid} = get_varint(file)
-
-      # record_size_bytes + rowid_size_bytes form the cell header
+      {rowid_varint_bytes, _rowid} = get_varint(file)
 
       {:ok, start_of_record_header} =
-        :file.position(file, start_of_rowid_varint + rowid_size_bytes)
+        :file.position(file, start_of_rowid_varint + rowid_varint_bytes)
 
       start_of_record_header
     end)
     |> Stream.map(fn start_of_record_header ->
-      read_sqlite_schema_row(file, start_of_record_header)
-    end)
-    |> Stream.map(fn
-      ["table" | _] = row -> row
-      _ -> nil
+      read_table_row(file, start_of_record_header)
     end)
     |> Enum.reject(&is_nil/1)
   end
@@ -142,23 +190,24 @@ defmodule CLI do
     num_cells
   end
 
-  defp read_sqlite_schema_row(file, start_of_record_header) do
-    {:ok, serial_types, record_header_size_bytes} = cell_payload_record_header(file)
+  defp read_table_row(file, start_of_record_header) do
+    {:ok, serial_types, record_header_size_bytes} =
+      cell_payload_record_header(file, start_of_record_header)
 
     record_payload_start_position = start_of_record_header + record_header_size_bytes
 
     get_row(file, serial_types, record_payload_start_position)
   end
 
-  defp cell_payload_record_header(file) do
-    {:ok, current_position} = :file.position(file, :cur)
+  defp cell_payload_record_header(file, start_of_record_header) do
+    :file.position(file, start_of_record_header)
 
     # The record header size includes the size of the varint_size_bytes
     # as well.
     {varint_size_bytes, record_header_size_bytes} = get_varint(file)
     remaining_header_bytes = record_header_size_bytes - varint_size_bytes
 
-    :file.position(file, current_position + varint_size_bytes)
+    :file.position(file, start_of_record_header + varint_size_bytes)
 
     column_types =
       Stream.repeatedly(fn -> file end)

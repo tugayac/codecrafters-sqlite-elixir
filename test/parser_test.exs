@@ -1,0 +1,44 @@
+defmodule ParserTest do
+  use ExUnit.Case
+
+  alias Parser.CreateTable
+  alias Parser.Select
+
+  describe "table row counts" do
+    test "parses SELECT COUNT(*) FROM table_name;" do
+      assert {:ok, %Select{columns: [:count_all], from: "table_name"}} ==
+               Parser.parse("SELECT COUNT(*) FROM table_name;")
+    end
+
+    test "parses select count(*) from table_name;" do
+      assert {:ok, %Select{columns: [:count_all], from: "table_name"}} ==
+               Parser.parse("select count(*) from table_name;")
+    end
+  end
+
+  describe "single select column" do
+    test "parses SELECT name FROM apples;" do
+      assert {:ok, %Select{columns: ["name"], from: "apples"}} ==
+               Parser.parse("SELECT name FROM apples;")
+    end
+
+    test "parses select age from users;" do
+      assert {:ok, %Select{columns: ["age"], from: "users"}} ==
+               Parser.parse("select age from users;")
+    end
+  end
+
+  describe "create table" do
+    test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)" do
+      expected_ast = %CreateTable{
+        table_name: "apples",
+        columns: [{"id", "integer"}, {"name", "text"}, {"color", "text"}]
+      }
+
+      assert {:ok, ^expected_ast} =
+               Parser.parse(
+                 "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)"
+               )
+    end
+  end
+end
