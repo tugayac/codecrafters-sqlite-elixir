@@ -73,6 +73,26 @@ defmodule LexerTest do
     end
   end
 
+  describe "multi select with where clause" do
+    test "SELECT name, color FROM apples WHERE color = 'red';" do
+      expected_tokens = [
+        {:keyword, :select},
+        {:column_name, "name"},
+        {:column_name, "color"},
+        {:keyword, :from},
+        {:table_name, "apples"},
+        {:keyword, :where},
+        {:column_name, "color"},
+        :equal,
+        {:string, "red"},
+        :semicolon,
+        :eof
+      ]
+
+      assert expected_tokens == Lexer.tokenize("SELECT name, color FROM apples WHERE color = 'red';")
+    end
+  end
+
   describe "create table" do
     test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)" do
       expected_tokens = [

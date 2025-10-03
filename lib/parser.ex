@@ -10,7 +10,7 @@ defmodule Parser do
   """
 
   defmodule Select do
-    defstruct [:columns, :from]
+    defstruct [:columns, :from, :where]
   end
 
   defmodule CreateTable do
@@ -20,9 +20,10 @@ defmodule Parser do
   def parse(sql) when is_binary(sql) do
     tokens = Lexer.tokenize(sql)
 
-    with {:ok, table_name, rest} <- parse_statement(tokens),
+    with {:ok, select, rest} <- parse_statement(tokens),
+         {:ok, select, rest} <- parse_where_clause(rest, select),
          :ok <- expect_eof_or_semicolon(rest) do
-      {:ok, table_name}
+      {:ok, select}
     end
   end
 
@@ -44,6 +45,19 @@ defmodule Parser do
 
     {:ok, %CreateTable{table_name: table_name, columns: columns}, rest}
   end
+
+  defp parse_where_clause([{:keyword, :where} | rest], select) do
+    [column, :equal, string_literal | rest] = rest
+
+    select = %Select{
+      select
+      | where: {:equal, column, string_literal}
+    }
+
+    {:ok, select, rest}
+  end
+
+  defp parse_where_clause(rest, select), do: {:ok, select, rest}
 
   defp parse_select_columns(tokens) do
     Enum.reduce_while(tokens, {[], tokens}, fn

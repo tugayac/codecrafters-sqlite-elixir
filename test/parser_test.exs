@@ -40,6 +40,19 @@ defmodule ParserTest do
     end
   end
 
+  describe "multi select with where clause" do
+    test "parses SELECT name, color FROM apples WHERE color = 'red';" do
+      expected_ast = %Select{
+        columns: ["name", "color"],
+        from: "apples",
+        where: {:equal, {:column_name, "color"}, {:string, "red"}}
+      }
+
+      assert {:ok, ^expected_ast} =
+               Parser.parse("SELECT name, color FROM apples WHERE color = 'red';")
+    end
+  end
+
   describe "create table" do
     test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)" do
       expected_ast = %CreateTable{

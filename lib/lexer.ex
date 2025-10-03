@@ -81,6 +81,11 @@ defmodule Lexer do
     do_tokenize(rest, [{:keyword, :from} | acc], new_state)
   end
 
+  defp do_tokenize(<<where::binary-size(5), rest::binary>>, acc, state)
+       when where in ["where", "WHERE"] do
+    do_tokenize(rest, [{:keyword, :where} | acc], [:in_where | state])
+  end
+
   defp do_tokenize("id integer primary key autoincrement" <> rest, acc, [:in_paren | _] = state) do
     do_tokenize(rest, [{:column, "id", "integer"} | acc], state)
   end
@@ -93,6 +98,19 @@ defmodule Lexer do
     {column_name, rest} = take_while_identifier(string, "")
 
     do_tokenize(rest, [{:column_name, column_name} | acc], state)
+  end
+
+  # Assumes only equality checks, for a single column
+  defp do_tokenize(string, acc, [:in_where | _] = state) do
+    {column_name, rest} = take_while_identifier(string, "")
+    <<" = '", rest::binary>> = rest
+    {string_literal, <<"'", rest::binary>>} = take_while_identifier(rest, "")
+
+    do_tokenize(
+      rest,
+      [{:string, string_literal}, :equal, {:column_name, column_name} | acc],
+      state
+    )
   end
 
   defp do_tokenize(string, acc, [:in_paren | _] = state) do

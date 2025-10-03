@@ -55,7 +55,7 @@ defmodule CLI do
         |> get_number_of_rows_for_table(table_name)
         |> IO.puts()
 
-      {:ok, %Select{columns: select_columns, from: table_name}} ->
+      {:ok, %Select{columns: select_columns, from: table_name, where: where_clause}} ->
         [_, _, _, <<rootpage>>, create_table_sql] =
           file
           |> read_table_cells()
@@ -82,8 +82,19 @@ defmodule CLI do
         # value is not stored in the cell payload. Instead, it has to be grabbed from the cell
         # header, which isn't implemented yet!
 
+        where_opts =
+          case where_clause do
+            {:equal, {:column_name, column_name}, _} ->
+              col_index = Enum.find_index(all_columns, fn {name, _} -> name == column_name end)
+
+              %{clause: where_clause, col_index: col_index}
+
+            nil ->
+              nil
+          end
+
         file
-        |> read_table_cells(%{page: rootpage})
+        |> read_table_cells(%{page: rootpage, where: where_opts})
         |> Stream.map(fn row ->
           col_indices
           |> Stream.map(fn col_index -> Enum.at(row, col_index) end)
@@ -117,6 +128,7 @@ defmodule CLI do
 
   # Retrieves the cells that contain table definitions.
   defp read_table_cells(file, opts \\ %{}) do
+    row_opts = Map.take(opts, [:where])
     page = Map.get(opts, :page, 1)
 
     page_size =
@@ -171,7 +183,7 @@ defmodule CLI do
       start_of_record_header
     end)
     |> Stream.map(fn start_of_record_header ->
-      read_table_row(file, start_of_record_header)
+      read_table_row(file, start_of_record_header, row_opts)
     end)
     |> Enum.reject(&is_nil/1)
   end
@@ -201,13 +213,26 @@ defmodule CLI do
     num_cells
   end
 
-  defp read_table_row(file, start_of_record_header) do
+  defp read_table_row(file, start_of_record_header, opts) do
     {:ok, serial_types, record_header_size_bytes} =
       cell_payload_record_header(file, start_of_record_header)
 
     record_payload_start_position = start_of_record_header + record_header_size_bytes
 
-    get_row(file, serial_types, record_payload_start_position)
+    where_clause = Map.get(opts, :where)
+    row = get_row(file, serial_types, record_payload_start_position)
+
+    case where_clause do
+      %{clause: {:equal, _column, {:string, string_literal}}, col_index: col_index} ->
+        if Enum.at(row, col_index) == string_literal do
+          row
+        else
+          nil
+        end
+
+      nil ->
+        row
+    end
   end
 
   defp cell_payload_record_header(file, start_of_record_header) do
