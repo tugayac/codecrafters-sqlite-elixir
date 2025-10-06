@@ -1,0 +1,266 @@
+defmodule LeafPageReader do
+  @moduledoc """
+  Module for reading and interpreting leaf pages of a SQLite database file.
+
+  Leaf pages are a type of B-tree page that store the actual data records (rows) of a table.
+
+  A leaf page always starts with a 1-byte page type indicator, indicated by the value `0x0D`.
+  """
+
+  import Helpers
+
+  @page_type_indicator 0x0D
+
+  # Byte offsets from the start of the page type header's byte
+  @byte_offset_num_cells_in_page 3
+  @byte_offset_cell_pointer_array 8
+
+  defmodule CellHeader do
+    @moduledoc """
+    Contains metadata about the cell in the leaf page.
+
+    This is also where the rowid of the record is stored (not as an acutal column value).
+    """
+
+    @enforce_keys [:payload_size, :row_id]
+    defstruct [
+      # Size of the payload, in bytes. The payload is the header + body of the record.
+      # Bytes of this varint + the rowid are NOT included in the payload size.
+      :payload_size,
+
+      # The integer key of the table record.
+      :row_id
+    ]
+  end
+
+  defmodule RecordHeader do
+    @moduledoc """
+    Contains metadata about the record stored in the cell.
+    """
+
+    defstruct [
+      # Size of the record header, in bytes. Includes this varint in the size.
+      :header_size,
+
+      # List of serial types for each column in the record.
+      :serial_types
+    ]
+  end
+
+  defmodule CellPayload do
+    @moduledoc """
+    Contains the actual values and the metadata of each column in the cell.
+    """
+
+    @enforce_keys [:record_header, :record_payload]
+    defstruct [
+      :record_header,
+
+      # List of actual values for each column in the record.
+      :record_payload
+    ]
+  end
+
+  defmodule Cell do
+    @moduledoc """
+    Contains the contents of a cell in a leaf page.
+    """
+
+    @enforce_keys [:cell_header, :cell_payload]
+    defstruct [:cell_header, :cell_payload]
+  end
+
+  defmodule LeafPage do
+    @enforce_keys [:num_cells_in_page, :cells]
+    defstruct [
+      # Cell count is not adjusted when a WHERE clause is applied. Num cells always
+      # reflects the actual number of cells in the page.
+      :num_cells_in_page,
+      :cells
+    ]
+  end
+
+  @doc """
+  Loads a leaf page from the given file.
+
+  ## Available options
+
+    * `:page_number` - The page number to load (1-indexed). Defaults to `1`.
+    * `:byte_offset_leaf_table_start` -
+        Additional byte offset to indicate the starting byte of
+        the leaf page data. Useful for page 1 where the table data
+        starts from byte 100 due to the database header. Defaults to `0`.
+    * `:where` - A map with the following keys:
+      * `:clause` - A tuple representing the where clause. Currently only supports
+                    `{:equal, column_index, {:string, string_literal}}`.
+      * `:col_index` - The index of the column to apply the where clause on (0-indexed).
+
+  ## Regarding Page 1
+
+  Page 1 of a SQLite database file contains a 100-byte database header. This means
+  that the actual leaf page data starts from byte 100. To correctly read page 1,
+  you need to provide the option `byte_offset_leaf_table_start: 100`, if you are
+  loading page 1.
+
+  The `:byte_offset_leaf_table_start` option is only used for the first few bytes
+  of the leaf page. This includes the page type byte, number of cells, and the cell pointer
+  array. The actual cell data is not affected by this offset, as the cell pointers
+  are absolute offsets from the start of the page.
+  """
+  def load_page(file, page_size, opts) do
+    page_number = Keyword.get(opts, :page_number, 1)
+
+    page_byte_offset = (page_number - 1) * page_size
+
+    validate_page_type(file, page_byte_offset, opts)
+
+    num_cells = read_num_cells(file, page_byte_offset, opts)
+    cells = read_cells(file, num_cells, page_byte_offset, opts)
+
+    %LeafPage{num_cells_in_page: num_cells, cells: cells}
+  end
+
+  def page_type_indicator, do: @page_type_indicator
+
+  defp read_num_cells(file, page_byte_offset, opts) do
+    byte_offset_leaf_table_start = byte_offset_leaf_table_start(opts)
+
+    :file.position(
+      file,
+      page_byte_offset + @byte_offset_num_cells_in_page + byte_offset_leaf_table_start
+    )
+
+    <<num_cells::16>> = IO.binread(file, 2)
+
+    num_cells
+  end
+
+  defp read_cells(_, 0, _, _), do: []
+
+  defp read_cells(file, num_cells, page_byte_offset, opts) do
+    byte_offset_leaf_table_start = byte_offset_leaf_table_start(opts)
+
+    0..(num_cells - 1)
+    |> Stream.map(fn cell_idx ->
+      byte_offset =
+        cell_idx * 2 + page_byte_offset + @byte_offset_cell_pointer_array +
+          byte_offset_leaf_table_start
+
+      :file.position(file, byte_offset)
+      <<cell_header_byte_offset::16>> = IO.binread(file, 2)
+
+      read_cell(file, cell_header_byte_offset, page_byte_offset, opts)
+    end)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp read_cell(file, cell_header_byte_offset, page_byte_offset, opts) do
+    {%CellHeader{} = cell_header, cell_header_size_bytes} =
+      read_cell_header(file, cell_header_byte_offset, page_byte_offset)
+
+    record_header_byte_offset = cell_header_byte_offset + cell_header_size_bytes
+
+    case read_cell_payload(file, record_header_byte_offset, page_byte_offset, opts) do
+      %CellPayload{} = cell_payload -> %Cell{cell_header: cell_header, cell_payload: cell_payload}
+      _ -> nil
+    end
+  end
+
+  defp read_cell_header(file, cell_header_byte_offset, page_byte_offset) do
+    :file.position(file, page_byte_offset + cell_header_byte_offset)
+    {varint_size_bytes, cell_payload_size_bytes} = get_varint(file)
+
+    {:ok, start_of_rowid_varint} =
+      :file.position(file, page_byte_offset + cell_header_byte_offset + varint_size_bytes)
+
+    {rowid_varint_bytes, row_id} = get_varint(file)
+
+    {:ok, _record_header_byte_offset} =
+      :file.position(file, start_of_rowid_varint + rowid_varint_bytes)
+
+    cell_header = %CellHeader{payload_size: cell_payload_size_bytes, row_id: row_id}
+    cell_header_size_bytes = varint_size_bytes + rowid_varint_bytes
+
+    {cell_header, cell_header_size_bytes}
+  end
+
+  defp read_cell_payload(file, record_header_byte_offset, page_byte_offset, opts) do
+    %RecordHeader{header_size: record_header_size_bytes, serial_types: serial_types} =
+      record_header = read_record_header(file, record_header_byte_offset, page_byte_offset)
+
+    record_payload_byte_offset = record_header_byte_offset + record_header_size_bytes
+
+    where_clause = Keyword.get(opts, :where)
+    row = read_record_payload(file, serial_types, record_payload_byte_offset, page_byte_offset)
+
+    case where_clause do
+      %{clause: {:equal, _column, {:string, string_literal}}, col_index: col_index} ->
+        if elem(row, col_index) == string_literal do
+          %CellPayload{record_header: record_header, record_payload: row}
+        else
+          nil
+        end
+
+      nil ->
+        %CellPayload{record_header: record_header, record_payload: row}
+    end
+  end
+
+  defp read_record_header(file, record_header_byte_offset, page_byte_offset) do
+    :file.position(file, page_byte_offset + record_header_byte_offset)
+    {varint_size_bytes, record_header_size_bytes} = get_varint(file)
+    remaining_header_bytes = record_header_size_bytes - varint_size_bytes
+
+    :file.position(file, page_byte_offset + record_header_byte_offset + varint_size_bytes)
+
+    column_types =
+      Stream.repeatedly(fn -> file end)
+      |> Enum.reduce_while({remaining_header_bytes, []}, fn
+        file, {remaining_bytes, acc} when remaining_bytes > 0 ->
+          {size_bytes, varint} = get_varint(file)
+
+          {:cont, {remaining_bytes - size_bytes, [varint | acc]}}
+
+        _file, {0, acc} ->
+          {:halt, Enum.reverse(acc)}
+      end)
+      |> debug_table_column_types()
+
+    %RecordHeader{header_size: record_header_size_bytes, serial_types: column_types}
+  end
+
+  defp read_record_payload(file, serial_types, record_payload_byte_offset, page_byte_offset) do
+    :file.position(file, page_byte_offset + record_payload_byte_offset)
+
+    serial_types
+    |> Enum.map(fn serial_type ->
+      byte_size = get_column_record_size(serial_type)
+
+      # Assume ASCII text for now
+      binary = IO.binread(file, byte_size)
+
+      case serial_type do
+        n when n >= 13 and rem(n, 2) == 1 ->
+          to_string(binary)
+
+        _ ->
+          binary
+      end
+    end)
+    |> List.to_tuple()
+  end
+
+  defp validate_page_type(file, page_byte_offset, opts) do
+    byte_offset_leaf_table_start = byte_offset_leaf_table_start(opts)
+
+    :file.position(file, page_byte_offset + byte_offset_leaf_table_start)
+    <<page_type::8>> = IO.binread(file, 1)
+
+    if page_type != @page_type_indicator,
+      do: raise("Not a leaf page, found `0x#{Integer.to_string(page_type, 16)}`")
+  end
+
+  defp byte_offset_leaf_table_start(opts) do
+    Keyword.get(opts, :byte_offset_leaf_table_start, 0)
+  end
+end

@@ -94,13 +94,13 @@ defmodule LexerTest do
   end
 
   describe "create table" do
-    test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)" do
+    test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text not null,\n\tcolor text\n)" do
       expected_tokens = [
         {:keyword, :create_table},
         {:table_name, "apples"},
         :open_paren,
         {:column, "id", "integer"},
-        {:column, "name", "text"},
+        {:column, "name", "text not null"},
         {:column, "color", "text"},
         :close_paren,
         :eof
@@ -108,7 +108,7 @@ defmodule LexerTest do
 
       assert expected_tokens ==
                Lexer.tokenize(
-                 "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)"
+                 "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text not null,\n\tcolor text\n)"
                )
     end
   end

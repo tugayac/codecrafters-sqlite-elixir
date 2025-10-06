@@ -4,7 +4,7 @@ defmodule Lexer do
   ```
   SELECT COUNT(*) FROM <table_name> [;]
 
-  SELECT <column_name> FROM <table_name> [;]
+  SELECT <column_name> FROM <table_name> WHERE <column_name> = <string_literal> [;]
 
   CREATE TABLE <table_name>
   (
@@ -15,16 +15,17 @@ defmodule Lexer do
   ```
   EBNF grammar:
   ```
-  statement     ::= ( "SELECT" | "select" ) , ( ( ( "COUNT" | "count" ) , "(*)" ) | column_name ) , FROM , table_name
-                  | "CREATE" , "TABLE" , table_name , "(" column_def { "," column_def } ")"
-                  | [;]
-  table_name    ::= letter , { letter | digit | "_" }
-  column_name   ::= letter , { letter | digit | "_" }
-  column_def    ::= column_name , column_type , [ "primary" "key" "autoincrement" ]
-                  | column_name , column_type
+  statement      ::= ( "SELECT" | "select" ) , ( ( ( "COUNT" | "count" ) , "(*)" ) | column_name ) , FROM , table_name [ "WHERE" , column_name , "=" , string_literal ] [;]
+                   | "CREATE" , "TABLE" , table_name , "(" column_def { "," column_def } ")"
+                   | [;]
+  table_name     ::= letter , { letter | digit | "_" }
+  column_name    ::= letter , { letter | digit | "_" }
+  column_def     ::= column_name , column_type , [ "primary" "key" "autoincrement" ]
+                   | column_name , column_type
+  string_literal ::= "'" , { letter | digit | " " } , "'"
   ```
-  letter        ::= "A" | ... | "Z" | "a" | ... | "z"
-  digit         ::= "0" | ... | "9"
+  letter         ::= "A" | ... | "Z" | "a" | ... | "z"
+  digit          ::= "0" | ... | "9"
   """
 
   def tokenize(input) when is_binary(input) do
@@ -95,16 +96,16 @@ defmodule Lexer do
   end
 
   defp do_tokenize(string, acc, [:in_select | _] = state) do
-    {column_name, rest} = take_while_identifier(string, "")
+    {column_name, rest} = take_while_identifier(string, [?\s, ?,])
 
     do_tokenize(rest, [{:column_name, column_name} | acc], state)
   end
 
   # Assumes only equality checks, for a single column
   defp do_tokenize(string, acc, [:in_where | _] = state) do
-    {column_name, rest} = take_while_identifier(string, "")
+    {column_name, rest} = take_while_identifier(string, ?\s)
     <<" = '", rest::binary>> = rest
-    {string_literal, <<"'", rest::binary>>} = take_while_identifier(rest, "")
+    {string_literal, <<"'", rest::binary>>} = take_while_identifier(rest, ?')
 
     do_tokenize(
       rest,
@@ -114,14 +115,14 @@ defmodule Lexer do
   end
 
   defp do_tokenize(string, acc, [:in_paren | _] = state) do
-    {column_name, " " <> rest} = take_while_identifier(string, "")
-    {column_type, rest} = take_while_identifier(rest, "")
+    {column_name, " " <> rest} = take_while_identifier(string, [?\s, ?\n, ?,])
+    {column_type, rest} = take_while_identifier(rest, [?\n, ?,])
 
     do_tokenize(rest, [{:column, column_name, column_type} | acc], state)
   end
 
   defp do_tokenize(string, acc, state) do
-    {table_name, rest} = take_while_identifier(string, "")
+    {table_name, rest} = take_while_identifier(string, [?\n, ?\s, ?;])
 
     case rest do
       <<" ", next::binary-size(4), rest::binary>> when next in ["from", "FROM"] ->
@@ -134,10 +135,23 @@ defmodule Lexer do
     end
   end
 
-  defp take_while_identifier(<<c, rest::binary>>, acc)
-       when c in ?A..?Z or c in ?a..?z or c in ?0..?9 or c == ?_ do
-    take_while_identifier(rest, <<acc::binary, c>>)
+  defp take_while_identifier(identifier, terminator_char) when is_integer(terminator_char) do
+    take_while_identifier(identifier, [terminator_char])
   end
 
-  defp take_while_identifier(rest, acc), do: {acc, rest}
+  defp take_while_identifier(identifier, terminator_chars) do
+    identifier
+    |> String.split("", trim: true)
+    |> Enum.reduce_while({<<>>, identifier}, fn
+      _, {acc, <<c, rest::binary>>} when c in ?A..?Z or c in ?a..?z or c in ?0..?9 or c == ?_ ->
+        {:cont, {<<acc::binary, c>>, rest}}
+
+      _, {acc, <<c, rest::binary>> = string} ->
+        if c in terminator_chars do
+          {:halt, {acc, string}}
+        else
+          {:cont, {<<acc::binary, c>>, rest}}
+        end
+    end)
+  end
 end

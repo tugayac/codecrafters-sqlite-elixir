@@ -54,15 +54,15 @@ defmodule ParserTest do
   end
 
   describe "create table" do
-    test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)" do
+    test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text not null,\n\tcolor text\n)" do
       expected_ast = %CreateTable{
         table_name: "apples",
-        columns: [{"id", "integer"}, {"name", "text"}, {"color", "text"}]
+        columns: [{"id", "integer"}, {"name", "text not null"}, {"color", "text"}]
       }
 
       assert {:ok, ^expected_ast} =
                Parser.parse(
-                 "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text,\n\tcolor text\n)"
+                 "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text not null,\n\tcolor text\n)"
                )
     end
   end
