@@ -36,7 +36,7 @@ defmodule SQLiteSchemaReader do
       Table.new()
       |> Table.set_page_size(page_size)
       # Predefined at https://www.sqlite.org/schematab.html
-      |> Table.set_columns([
+      |> Table.set_table_columns([
         {"type", "text"},
         {"name", "text"},
         {"tbl_name", "text"},

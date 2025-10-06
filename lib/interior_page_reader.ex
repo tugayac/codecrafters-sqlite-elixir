@@ -21,24 +21,20 @@ defmodule InteriorPageReader do
 
   @page_type_indicator 0x05
 
-  defmodule InteriorPage do
-    @enforce_keys [:children]
-    defstruct [:children]
-  end
-
-  def load_page(file, page_size, opts) do
+  def load_page(file, table, opts) do
     page_number = Keyword.get(opts, :page_number, 1)
+    page_size = Keyword.fetch!(opts, :page_size)
 
     page_byte_offset = (page_number - 1) * page_size
 
     validate_page_type(file, page_byte_offset)
 
-    children = do_load_page(file, page_number, page_size, opts)
-
-    %InteriorPage{children: children}
+    do_load_page(file, page_number, table, opts)
   end
 
-  defp do_load_page(file, page_number, page_size, opts) do
+  defp do_load_page(file, page_number, table, opts) do
+    page_size = Keyword.fetch!(opts, :page_size)
+
     page_byte_offset = (page_number - 1) * page_size
 
     :file.position(file, page_byte_offset)
@@ -47,15 +43,15 @@ defmodule InteriorPageReader do
     case page_type do
       0x0D ->
         leaf_page_opts = Keyword.put(opts, :page_number, page_number)
-        LeafPageReader.load_page(file, page_size, leaf_page_opts)
+        LeafPageReader.load_page(file, table, leaf_page_opts)
 
       0x05 ->
         :file.position(file, page_byte_offset + @byte_offset_num_cells_in_page)
         <<num_cells::16>> = IO.binread(file, 2)
 
-        children =
+        table =
           0..(num_cells - 1)
-          |> Enum.map(fn cell_idx ->
+          |> Enum.reduce(table, fn cell_idx, table ->
             byte_offset = cell_idx * 2 + @byte_offset_cell_pointer_array + page_byte_offset
 
             :file.position(file, byte_offset)
@@ -64,14 +60,13 @@ defmodule InteriorPageReader do
             :file.position(file, page_byte_offset + left_child_page_byte_offset)
             <<left_child_page_number::32>> = IO.binread(file, 4)
 
-            do_load_page(file, left_child_page_number, page_size, opts)
+            do_load_page(file, left_child_page_number, table, opts)
           end)
-          |> List.flatten()
 
         :file.position(file, page_byte_offset + @byte_offset_right_most_pointer)
         <<right_most_pointer::32>> = IO.binread(file, 4)
 
-        [do_load_page(file, right_most_pointer, page_size, opts) | children]
+        do_load_page(file, right_most_pointer, table, opts)
     end
   end
 

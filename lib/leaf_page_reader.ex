@@ -131,10 +131,8 @@ defmodule LeafPageReader do
         Table.add_count_all(table, num_cells)
 
       %Select{columns: selected_column_names} ->
-        table_columns = table.metadata.columns
-
+        table_columns = table.metadata.table_columns
         column_names_to_indices = column_names_to_indices(table_columns)
-
         opts = Keyword.put(opts, :column_names_to_indices, column_names_to_indices)
 
         rows =
@@ -142,15 +140,15 @@ defmodule LeafPageReader do
           |> read_cells(num_cells, page_byte_offset, opts)
           |> select_columns(selected_column_names, opts)
 
-        selected_columns =
-          table_columns
-          |> Enum.filter(fn %Column{name: name} -> name in selected_column_names end)
-
         table
         |> Table.append_rows(rows)
-        |> Table.set_columns(selected_columns)
+        |> Table.set_selected_columns(selected_column_names)
 
       nil ->
+        table_columns = table.metadata.table_columns
+        column_names_to_indices = column_names_to_indices(table_columns)
+        opts = Keyword.put(opts, :column_names_to_indices, column_names_to_indices)
+
         cells = read_cells(file, num_cells, page_byte_offset, opts)
 
         Table.append_rows(table, Enum.map(cells, & &1.cell_payload.record_payload))

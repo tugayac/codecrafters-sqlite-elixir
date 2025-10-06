@@ -72,18 +72,21 @@ defmodule PageReader do
 
     opts = Keyword.merge(opts, page_number: page_number)
 
-    case get_page_type(file, page_number, page_size) do
-      0x0D ->
-        table =
-          Table.new()
-          |> Table.set_page_size(page_size)
-          |> Table.set_columns(table_columns)
+    table =
+      Table.new()
+      |> Table.set_page_size(page_size)
+      |> Table.set_table_columns(table_columns)
 
-        LeafPageReader.load_page(file, table, opts)
+    table =
+      case get_page_type(file, page_number, page_size) do
+        0x0D ->
+          LeafPageReader.load_page(file, table, opts)
 
-      0x05 ->
-        InteriorPageReader.load_page(file, page_size, opts)
-    end
+        0x05 ->
+          InteriorPageReader.load_page(file, table, opts)
+      end
+
+    Table.sort_rows(table)
   end
 
   defp load_sqlite_file(database_file_path), do: File.open!(database_file_path, [:read, :binary])

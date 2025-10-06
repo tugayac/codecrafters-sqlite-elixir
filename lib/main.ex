@@ -54,11 +54,15 @@ defmodule CLI do
         database_file_path
         |> PageReader.load_table(table_name, select: select)
         |> then(& &1.rows)
-        |> Stream.map(fn row ->
-          row
-          |> Tuple.to_list()
-          |> Stream.map(&to_string/1)
-          |> Enum.intersperse("|")
+        |> Stream.map(fn
+          row when is_tuple(row) ->
+            row
+            |> Tuple.to_list()
+            |> Stream.map(&to_string/1)
+            |> Enum.intersperse("|")
+
+          value ->
+            to_string(value)
         end)
         |> Enum.each(&IO.puts/1)
     end

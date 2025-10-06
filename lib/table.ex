@@ -21,24 +21,26 @@ defmodule Table do
   defmodule Metadata do
     @type t :: %__MODULE__{
             page_size: non_neg_integer(),
-            columns: [String.t()],
+            table_columns: [String.t()],
             num_rows: non_neg_integer()
           }
 
-    @enforce_keys [:page_size, :columns, :num_rows]
-    defstruct [:page_size, :columns, :num_rows]
+    @enforce_keys [:page_size, :table_columns, :num_rows]
+    defstruct [:page_size, :table_columns, :num_rows]
   end
 
-  defstruct [:metadata, :rows]
+  defstruct [:metadata, :columns, :rows]
 
   @type t :: %__MODULE__{
           metadata: Metadata.t(),
+          columns: [Column.t()],
           rows: [any() | tuple()]
         }
 
   def new do
     %__MODULE__{
-      metadata: %Metadata{num_rows: 0, columns: [], page_size: 0},
+      metadata: %Metadata{num_rows: 0, table_columns: [], page_size: 0},
+      columns: [],
       rows: []
     }
   end
@@ -50,8 +52,16 @@ defmodule Table do
     }
   end
 
-  def set_columns(%__MODULE__{} = table, columns) do
-    columns =
+  @doc """
+  Sets all the column names and types for the table.
+
+  Note, `rows` may contain less columns than specified here, if the SQL
+  statement being executed only selects a subset of the columns.
+
+  For the selected column names, see `Table.set_selected_columns/2`.
+  """
+  def set_table_columns(%__MODULE__{} = table, columns) do
+    table_columns =
       Enum.map(columns, fn
         {name, type} -> %Column{name: name, type: type}
         %Column{} = column -> column
@@ -59,7 +69,19 @@ defmodule Table do
 
     %__MODULE__{
       table
-      | metadata: %Metadata{table.metadata | columns: columns}
+      | metadata: %Metadata{table.metadata | table_columns: table_columns}
+    }
+  end
+
+  def set_selected_columns(%__MODULE__{} = table, selected_column_names) do
+    selected_columns =
+      Enum.filter(table.metadata.table_columns, fn %Column{name: name} ->
+        name in selected_column_names
+      end)
+
+    %__MODULE__{
+      table
+      | columns: selected_columns
     }
   end
 
@@ -83,5 +105,14 @@ defmodule Table do
     row_count = length(new_rows) + table.metadata.num_rows
 
     %__MODULE__{table | rows: rows, metadata: %Metadata{table.metadata | num_rows: row_count}}
+  end
+
+  @doc """
+  Sorts the rows in the table based on their natural order in the database.
+
+  When appending rows from multiple pages, they are added in reverse order.
+  """
+  def sort_rows(%__MODULE__{} = table) do
+    %__MODULE__{table | rows: Enum.reverse(table.rows)}
   end
 end
