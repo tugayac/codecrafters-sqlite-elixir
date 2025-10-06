@@ -9,6 +9,9 @@ defmodule LeafPageReader do
 
   import Helpers
 
+  alias Parser.Select
+  alias Table.Column
+
   @page_type_indicator 0x0D
 
   # Byte offsets from the start of the page type header's byte
@@ -81,7 +84,7 @@ defmodule LeafPageReader do
   end
 
   @doc """
-  Loads a leaf page from the given file.
+  Loads a leaf page from the given file into the given `Table` struct.
 
   ## Available options
 
@@ -107,17 +110,51 @@ defmodule LeafPageReader do
   array. The actual cell data is not affected by this offset, as the cell pointers
   are absolute offsets from the start of the page.
   """
-  def load_page(file, page_size, opts) do
+  @spec load_page(
+          file :: File.io_device(),
+          table :: Table.t(),
+          opts :: keyword()
+        ) :: Table.t()
+  def load_page(file, %Table{} = table, opts) do
     page_number = Keyword.get(opts, :page_number, 1)
 
-    page_byte_offset = (page_number - 1) * page_size
+    page_byte_offset = (page_number - 1) * table.metadata.page_size
 
     validate_page_type(file, page_byte_offset, opts)
 
     num_cells = read_num_cells(file, page_byte_offset, opts)
-    cells = read_cells(file, num_cells, page_byte_offset, opts)
 
-    %LeafPage{num_cells_in_page: num_cells, cells: cells}
+    select_opts = Keyword.get(opts, :select, nil)
+
+    case select_opts do
+      %Select{columns: [:count_all]} ->
+        Table.add_count_all(table, num_cells)
+
+      %Select{columns: selected_column_names} ->
+        table_columns = table.metadata.columns
+
+        column_names_to_indices = column_names_to_indices(table_columns)
+
+        opts = Keyword.put(opts, :column_names_to_indices, column_names_to_indices)
+
+        rows =
+          file
+          |> read_cells(num_cells, page_byte_offset, opts)
+          |> select_columns(selected_column_names, opts)
+
+        selected_columns =
+          table_columns
+          |> Enum.filter(fn %Column{name: name} -> name in selected_column_names end)
+
+        table
+        |> Table.append_rows(rows)
+        |> Table.set_columns(selected_columns)
+
+      nil ->
+        cells = read_cells(file, num_cells, page_byte_offset, opts)
+
+        Table.append_rows(table, Enum.map(cells, & &1.cell_payload.record_payload))
+    end
   end
 
   def page_type_indicator, do: @page_type_indicator
@@ -160,7 +197,13 @@ defmodule LeafPageReader do
 
     record_header_byte_offset = cell_header_byte_offset + cell_header_size_bytes
 
-    case read_cell_payload(file, record_header_byte_offset, page_byte_offset, opts) do
+    case read_cell_payload(
+           file,
+           cell_header.row_id,
+           record_header_byte_offset,
+           page_byte_offset,
+           opts
+         ) do
       %CellPayload{} = cell_payload -> %Cell{cell_header: cell_header, cell_payload: cell_payload}
       _ -> nil
     end
@@ -184,17 +227,35 @@ defmodule LeafPageReader do
     {cell_header, cell_header_size_bytes}
   end
 
-  defp read_cell_payload(file, record_header_byte_offset, page_byte_offset, opts) do
+  defp read_cell_payload(file, row_id, record_header_byte_offset, page_byte_offset, opts) do
     %RecordHeader{header_size: record_header_size_bytes, serial_types: serial_types} =
       record_header = read_record_header(file, record_header_byte_offset, page_byte_offset)
 
     record_payload_byte_offset = record_header_byte_offset + record_header_size_bytes
 
-    where_clause = Keyword.get(opts, :where)
+    %Select{where: where_clause} = Keyword.get(opts, :select, %Select{})
+
     row = read_record_payload(file, serial_types, record_payload_byte_offset, page_byte_offset)
 
+    column_names_to_indices = Keyword.fetch!(opts, :column_names_to_indices)
+
+    # When an SQL table includes an INTEGER PRIMARY KEY column (which aliases the rowid)
+    # then that column appears in the record as a NULL value. In this case, we replace that
+    # NULL value with the actual rowid, which is the b-tree key for this cell.
+    row =
+      case Map.fetch(column_names_to_indices, "id") do
+        {:ok, id_col_index} ->
+          put_elem(row, id_col_index, row_id)
+
+        :error ->
+          # This means the table does not have an `INTEGER PRIMARY KEY` as its ID column.
+          row
+      end
+
     case where_clause do
-      %{clause: {:equal, _column, {:string, string_literal}}, col_index: col_index} ->
+      {:equal, {:column_name, column_name}, {:string, string_literal}} ->
+        col_index = Map.fetch!(column_names_to_indices, column_name)
+
         if elem(row, col_index) == string_literal do
           %CellPayload{record_header: record_header, record_payload: row}
         else
@@ -240,6 +301,9 @@ defmodule LeafPageReader do
       binary = IO.binread(file, byte_size)
 
       case serial_type do
+        0 ->
+          nil
+
         n when n >= 13 and rem(n, 2) == 1 ->
           to_string(binary)
 
@@ -248,6 +312,34 @@ defmodule LeafPageReader do
       end
     end)
     |> List.to_tuple()
+  end
+
+  defp column_names_to_indices(table_columns) do
+    table_columns
+    |> Stream.with_index()
+    |> Stream.map(fn {%Column{name: name}, index} -> {name, index} end)
+    |> Enum.into(%{})
+  end
+
+  defp select_columns(cells, selected_column_names, opts) do
+    column_names_to_indices = Keyword.fetch!(opts, :column_names_to_indices)
+
+    selected_column_indices =
+      selected_column_names
+      |> Enum.map(fn selected_column ->
+        Map.fetch!(column_names_to_indices, selected_column)
+      end)
+
+    Enum.map(cells, fn cell ->
+      row = cell.cell_payload.record_payload
+
+      selected_column_indices
+      |> Enum.map(fn col_index -> elem(row, col_index) end)
+      |> case do
+        [single_value] -> single_value
+        multiple_values -> List.to_tuple(multiple_values)
+      end
+    end)
   end
 
   defp validate_page_type(file, page_byte_offset, opts) do

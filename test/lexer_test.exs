@@ -99,7 +99,7 @@ defmodule LexerTest do
         {:keyword, :create_table},
         {:table_name, "apples"},
         :open_paren,
-        {:column, "id", "integer"},
+        {:column, "id", "integer primary key"},
         {:column, "name", "text not null"},
         {:column, "color", "text"},
         :close_paren,

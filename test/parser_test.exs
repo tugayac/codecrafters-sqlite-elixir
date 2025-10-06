@@ -57,7 +57,7 @@ defmodule ParserTest do
     test "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text not null,\n\tcolor text\n)" do
       expected_ast = %CreateTable{
         table_name: "apples",
-        columns: [{"id", "integer"}, {"name", "text not null"}, {"color", "text"}]
+        columns: [{"id", "integer primary key"}, {"name", "text not null"}, {"color", "text"}]
       }
 
       assert {:ok, ^expected_ast} =

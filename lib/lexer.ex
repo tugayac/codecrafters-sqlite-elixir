@@ -88,11 +88,11 @@ defmodule Lexer do
   end
 
   defp do_tokenize("id integer primary key autoincrement" <> rest, acc, [:in_paren | _] = state) do
-    do_tokenize(rest, [{:column, "id", "integer"} | acc], state)
+    do_tokenize(rest, [{:column, "id", "integer primary key"} | acc], state)
   end
 
   defp do_tokenize("id integer primary key" <> rest, acc, [:in_paren | _] = state) do
-    do_tokenize(rest, [{:column, "id", "integer"} | acc], state)
+    do_tokenize(rest, [{:column, "id", "integer primary key"} | acc], state)
   end
 
   defp do_tokenize(string, acc, [:in_select | _] = state) do
@@ -116,7 +116,7 @@ defmodule Lexer do
 
   defp do_tokenize(string, acc, [:in_paren | _] = state) do
     {column_name, " " <> rest} = take_while_identifier(string, [?\s, ?\n, ?,])
-    {column_type, rest} = take_while_identifier(rest, [?\n, ?,])
+    {column_type, rest} = take_while_identifier(rest, [?\n, ?,, ?)])
 
     do_tokenize(rest, [{:column, column_name, column_type} | acc], state)
   end

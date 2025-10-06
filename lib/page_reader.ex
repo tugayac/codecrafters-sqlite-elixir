@@ -11,29 +11,48 @@ defmodule PageReader do
 
   import Helpers
 
+  alias Parser.CreateTable
+
   @doc """
   Load the sqlite schema and the database header, which are located on page 1.
   """
-  def load_sqlite_schema_page(database_file_path) when is_binary(database_file_path) do
+  def load_sqlite_schema_table(database_file, opts \\ [])
+
+  def load_sqlite_schema_table(database_file_path, opts) when is_binary(database_file_path) do
     file = load_sqlite_file(database_file_path)
 
-    SQLiteSchemaReader.load_page(file)
+    SQLiteSchemaReader.load_page(file, opts)
   end
 
-  def load_sqlite_schema_page(database_file),
-    do: SQLiteSchemaReader.load_page(database_file)
+  def load_sqlite_schema_table(database_file, opts),
+    do: SQLiteSchemaReader.load_page(database_file, opts)
 
   @doc """
   Loads the specific table that matches the given `table_name`.
   """
   def load_table(database_file_path, table_name, opts \\ []) do
     file = load_sqlite_file(database_file_path)
-    sqlite_schema = load_sqlite_schema_page(file)
-    page_size = sqlite_schema.database_header.page_size
 
-    root_page_number = get_rootpage_for_table(sqlite_schema, table_name)
+    sqlite_schema_select_stmt =
+      "SELECT tbl_name, rootpage, sql FROM sqlite_schema WHERE tbl_name = '#{table_name}';"
 
-    opts = Keyword.merge(opts, database_file: file, page_size: page_size)
+    {:ok, select_stmt} = Parser.parse(sqlite_schema_select_stmt)
+    sqlite_schema_opts = [select: select_stmt]
+
+    %{rows: [{^table_name, <<root_page_number>>, create_table_sql}]} =
+      sqlite_schema_table =
+      load_sqlite_schema_table(file, sqlite_schema_opts)
+
+    {:ok, %CreateTable{table_name: ^table_name, columns: table_columns}} =
+      Parser.parse(create_table_sql)
+
+    opts =
+      Keyword.merge(opts,
+        database_file: file,
+        page_size: sqlite_schema_table.metadata.page_size,
+        table_columns: table_columns
+      )
+
     load_page(database_file_path, root_page_number, opts)
   end
 
@@ -43,18 +62,24 @@ defmodule PageReader do
   For page numbers greater than 1, also loads the sqlite schema page and database header.
   """
   def load_page(database_file_path, 1, _opts) do
-    load_sqlite_schema_page(database_file_path)
+    load_sqlite_schema_table(database_file_path)
   end
 
   def load_page(database_file_path, page_number, opts) do
     file = Keyword.get_lazy(opts, :database_file, fn -> load_sqlite_file(database_file_path) end)
     page_size = Keyword.fetch!(opts, :page_size)
+    {table_columns, opts} = Keyword.pop!(opts, :table_columns)
 
     opts = Keyword.merge(opts, page_number: page_number)
 
     case get_page_type(file, page_number, page_size) do
       0x0D ->
-        LeafPageReader.load_page(file, page_size, opts)
+        table =
+          Table.new()
+          |> Table.set_page_size(page_size)
+          |> Table.set_columns(table_columns)
+
+        LeafPageReader.load_page(file, table, opts)
 
       0x05 ->
         InteriorPageReader.load_page(file, page_size, opts)
@@ -62,18 +87,4 @@ defmodule PageReader do
   end
 
   defp load_sqlite_file(database_file_path), do: File.open!(database_file_path, [:read, :binary])
-
-  defp get_rootpage_for_table(sqlite_schema, table_name) do
-    sqlite_schema.table.cells
-    |> Enum.find_value(nil, fn
-      %{cell_payload: %{record_payload: record_payload}}
-      when elem(record_payload, 2) == table_name ->
-        <<rootpage>> = elem(record_payload, 3)
-
-        rootpage
-
-      _ ->
-        false
-    end)
-  end
 end

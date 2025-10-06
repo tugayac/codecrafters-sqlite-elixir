@@ -40,7 +40,8 @@ defmodule Parser do
     end
   end
 
-  defp parse_statement([{:keyword, :create_table}, {:table_name, table_name} | rest]) do
+  defp parse_statement([{:keyword, :create_table} | _] = tokens) do
+    {:ok, table_name, rest} = parse_table_name(tokens)
     {columns, rest} = parse_create_table_columns(rest, [])
 
     {:ok, %CreateTable{table_name: table_name, columns: columns}, rest}
@@ -67,6 +68,12 @@ defmodule Parser do
       _, {columns, rest} ->
         {:halt, {:ok, Enum.reverse(columns), rest}}
     end)
+  end
+
+  defp parse_table_name([{:keyword, :create_table}, {:table_name, table_name} | rest]) do
+    table_name = String.replace(table_name, ~s("), "")
+
+    {:ok, table_name, rest}
   end
 
   defp parse_table_name([{:keyword, :from}, {:table_name, table_name} | rest]),
