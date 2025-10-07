@@ -44,6 +44,6 @@ defmodule SQLiteSchemaReader do
         {"sql", "text"}
       ])
 
-    LeafPageReader.load_page(file, sqlite_schema_table, opts)
+    LeafTablePageReader.load_page(file, sqlite_schema_table, opts)
   end
 end

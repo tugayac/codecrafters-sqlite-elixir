@@ -1,4 +1,4 @@
-defmodule LeafPageReader do
+defmodule LeafTablePageReader do
   @moduledoc """
   Module for reading and interpreting leaf pages of a SQLite database file.
 
@@ -71,16 +71,6 @@ defmodule LeafPageReader do
 
     @enforce_keys [:cell_header, :cell_payload]
     defstruct [:cell_header, :cell_payload]
-  end
-
-  defmodule LeafPage do
-    @enforce_keys [:num_cells_in_page, :cells]
-    defstruct [
-      # Cell count is not adjusted when a WHERE clause is applied. Num cells always
-      # reflects the actual number of cells in the page.
-      :num_cells_in_page,
-      :cells
-    ]
   end
 
   @doc """

@@ -1,4 +1,4 @@
-defmodule InteriorPageReader do
+defmodule InteriorTablePageReader do
   @moduledoc """
   Module for reading and interpreting interior pages of a SQLite database file.
 
@@ -43,7 +43,7 @@ defmodule InteriorPageReader do
     case page_type do
       0x0D ->
         leaf_page_opts = Keyword.put(opts, :page_number, page_number)
-        LeafPageReader.load_page(file, table, leaf_page_opts)
+        LeafTablePageReader.load_page(file, table, leaf_page_opts)
 
       0x05 ->
         :file.position(file, page_byte_offset + @byte_offset_num_cells_in_page)

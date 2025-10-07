@@ -80,10 +80,10 @@ defmodule PageReader do
     table =
       case get_page_type(file, page_number, page_size) do
         0x0D ->
-          LeafPageReader.load_page(file, table, opts)
+          LeafTablePageReader.load_page(file, table, opts)
 
         0x05 ->
-          InteriorPageReader.load_page(file, table, opts)
+          InteriorTablePageReader.load_page(file, table, opts)
       end
 
     Table.sort_rows(table)
