@@ -11,7 +11,9 @@ defmodule PageReader do
 
   import Helpers
 
+  alias Parser.CreateIndex
   alias Parser.CreateTable
+  alias Parser.Select
 
   @doc """
   Load the sqlite schema and the database header, which are located on page 1.
@@ -39,22 +41,60 @@ defmodule PageReader do
     {:ok, select_stmt} = Parser.parse(sqlite_schema_select_stmt)
     sqlite_schema_opts = [select: select_stmt]
 
-    %{rows: [{^table_name, <<root_page_number>>, create_table_sql}]} =
-      sqlite_schema_table =
-      load_sqlite_schema_table(file, sqlite_schema_opts)
+    case load_sqlite_schema_table(file, sqlite_schema_opts) do
+      %{rows: [{^table_name, <<root_page_number>>, create_table_sql}]} = sqlite_schema_table ->
+        {:ok, %CreateTable{table_name: ^table_name, columns: table_columns}} =
+          Parser.parse(create_table_sql)
 
-    {:ok, %CreateTable{table_name: ^table_name, columns: table_columns}} =
-      Parser.parse(create_table_sql)
+        opts =
+          Keyword.merge(opts,
+            database_file: file,
+            page_size: sqlite_schema_table.metadata.page_size,
+            table_columns: table_columns
+          )
 
-    opts =
-      Keyword.merge(opts,
-        database_file: file,
-        page_size: sqlite_schema_table.metadata.page_size,
-        table_columns: table_columns
-      )
+        load_page(database_file_path, root_page_number, opts)
 
-    load_page(database_file_path, root_page_number, opts)
+      %{rows: rows} = sqlite_schema_table ->
+        [
+          {^table_name, <<table_root_page_number>>, create_table_sql},
+          {_, <<index_root_page_number>>, create_index_sql}
+        ] = rows
+
+        {:ok,
+         %CreateIndex{index_name: index_name, table_name: ^table_name, columns: [index_column]}} =
+          Parser.parse(create_index_sql)
+
+        select_stmt = Keyword.fetch!(opts, :select)
+        {:ok, index} = maybe_use_index(select_stmt, index_column)
+        index = Index.set_index_name(index, index_name)
+
+        opts =
+          Keyword.merge(opts,
+            database_file: file,
+            page_size: sqlite_schema_table.metadata.page_size,
+            index: index
+          )
+
+        load_page(database_file_path, index_root_page_number, opts)
+        |> dbg()
+    end
   end
+
+  defp maybe_use_index(
+         %Select{where: {:equal, {:column_name, column_name}, {:string, search_key}}},
+         index_column
+       )
+       when column_name == index_column do
+    index =
+      Index.new()
+      |> Index.set_target_column(column_name)
+      |> Index.set_search_key(search_key)
+
+    {:ok, index}
+  end
+
+  defp maybe_use_index(_, _), do: {:ok, nil}
 
   @doc """
   Loads the given page number.
@@ -66,6 +106,22 @@ defmodule PageReader do
   end
 
   def load_page(database_file_path, page_number, opts) do
+    case Keyword.fetch(opts, :index) do
+      {:ok, %Index{}} -> load_index_page(database_file_path, page_number, opts)
+      :error -> load_table_page(database_file_path, page_number, opts)
+    end
+  end
+
+  defp load_index_page(database_file_path, page_number, opts) do
+    file = Keyword.get_lazy(opts, :database_file, fn -> load_sqlite_file(database_file_path) end)
+    {index, opts} = Keyword.pop!(opts, :index)
+
+    opts = Keyword.merge(opts, page_number: page_number)
+
+    IndexPageReader.load_page(file, index, opts)
+  end
+
+  defp load_table_page(database_file_path, page_number, opts) do
     file = Keyword.get_lazy(opts, :database_file, fn -> load_sqlite_file(database_file_path) end)
     page_size = Keyword.fetch!(opts, :page_size)
     {table_columns, opts} = Keyword.pop!(opts, :table_columns)

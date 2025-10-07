@@ -55,12 +55,12 @@ defmodule InteriorTablePageReader do
             byte_offset = cell_idx * 2 + @byte_offset_cell_pointer_array + page_byte_offset
 
             :file.position(file, byte_offset)
-            <<left_child_page_byte_offset::16>> = IO.binread(file, 2)
+            <<child_page_byte_offset::16>> = IO.binread(file, 2)
 
-            :file.position(file, page_byte_offset + left_child_page_byte_offset)
-            <<left_child_page_number::32>> = IO.binread(file, 4)
+            :file.position(file, page_byte_offset + child_page_byte_offset)
+            <<child_page_number::32>> = IO.binread(file, 4)
 
-            do_load_page(file, left_child_page_number, table, opts)
+            do_load_page(file, child_page_number, table, opts)
           end)
 
         :file.position(file, page_byte_offset + @byte_offset_right_most_pointer)
