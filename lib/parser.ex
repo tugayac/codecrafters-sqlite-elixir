@@ -17,6 +17,10 @@ defmodule Parser do
     defstruct [:table_name, :columns]
   end
 
+  defmodule CreateIndex do
+    defstruct [:index_name, :table_name, :columns]
+  end
+
   def parse(sql) when is_binary(sql) do
     tokens = Lexer.tokenize(sql)
 
@@ -45,6 +49,13 @@ defmodule Parser do
     {columns, rest} = parse_create_table_columns(rest, [])
 
     {:ok, %CreateTable{table_name: table_name, columns: columns}, rest}
+  end
+
+  defp parse_statement([{:keyword, :create_index}, {:index_name, index_name} | _] = tokens) do
+    {:ok, table_name, rest} = parse_table_name(tokens)
+    {columns, rest} = parse_create_index_columns(rest, [])
+
+    {:ok, %CreateIndex{index_name: index_name, table_name: table_name, columns: columns}, rest}
   end
 
   defp parse_where_clause([{:keyword, :where} | rest], select) do
@@ -76,6 +87,15 @@ defmodule Parser do
     {:ok, table_name, rest}
   end
 
+  defp parse_table_name([
+         {:keyword, :create_index},
+         {:index_name, _},
+         {:keyword, :on},
+         {:table_name, table_name} | rest
+       ]) do
+    {:ok, table_name, rest}
+  end
+
   defp parse_table_name([{:keyword, :from}, {:table_name, table_name} | rest]),
     do: {:ok, table_name, rest}
 
@@ -86,6 +106,15 @@ defmodule Parser do
     do: parse_create_table_columns(rest, [{column_name, column_type} | columns])
 
   defp parse_create_table_columns([:close_paren | rest], columns),
+    do: {Enum.reverse(columns), rest}
+
+  defp parse_create_index_columns([:open_paren | tokens], []),
+    do: parse_create_index_columns(tokens, [])
+
+  defp parse_create_index_columns([{:column_name, column_name} | rest], columns),
+    do: parse_create_index_columns(rest, [column_name | columns])
+
+  defp parse_create_index_columns([:close_paren | rest], columns),
     do: {Enum.reverse(columns), rest}
 
   defp expect_eof_or_semicolon([:eof]), do: :ok

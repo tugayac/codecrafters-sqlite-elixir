@@ -89,7 +89,8 @@ defmodule LexerTest do
         :eof
       ]
 
-      assert expected_tokens == Lexer.tokenize("SELECT name, color FROM apples WHERE color = 'red';")
+      assert expected_tokens ==
+               Lexer.tokenize("SELECT name, color FROM apples WHERE color = 'red';")
     end
   end
 
@@ -110,6 +111,24 @@ defmodule LexerTest do
                Lexer.tokenize(
                  "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text not null,\n\tcolor text\n)"
                )
+    end
+  end
+
+  describe "create index" do
+    test "CREATE INDEX idx_companies_country\n\ton companies (country)" do
+      expected_tokens = [
+        {:keyword, :create_index},
+        {:index_name, "idx_companies_country"},
+        {:keyword, :on},
+        {:table_name, "companies"},
+        :open_paren,
+        {:column_name, "country"},
+        :close_paren,
+        :eof
+      ]
+
+      assert expected_tokens ==
+               Lexer.tokenize("CREATE INDEX idx_companies_country\n\ton companies (country)")
     end
   end
 end

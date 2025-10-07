@@ -1,6 +1,7 @@
 defmodule ParserTest do
   use ExUnit.Case
 
+  alias Parser.CreateIndex
   alias Parser.CreateTable
   alias Parser.Select
 
@@ -64,6 +65,19 @@ defmodule ParserTest do
                Parser.parse(
                  "CREATE TABLE apples\n(\n\tid integer primary key autoincrement,\n\tname text not null,\n\tcolor text\n)"
                )
+    end
+  end
+
+  describe "create index" do
+    test "CREATE INDEX idx_companies_country\n\ton companies (country)" do
+      expected_ast = %CreateIndex{
+        index_name: "idx_companies_country",
+        table_name: "companies",
+        columns: ["country"]
+      }
+
+      assert {:ok, ^expected_ast} =
+               Parser.parse("CREATE INDEX idx_companies_country\n\ton companies (country)")
     end
   end
 end
