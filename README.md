@@ -56,3 +56,6 @@ You can try the following queries:
 ```bash
 ./your_program.sh companies.db "SELECT id, name FROM companies WHERE country = 'tonga'"
 ```
+
+## License
+You're free to use the code however you'd like (MIT License).
