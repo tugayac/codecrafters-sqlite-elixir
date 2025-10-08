@@ -116,28 +116,47 @@ defmodule IndexPageReader do
     %RecordPayload{values: {value}, row_id: row_id} = first_cell.cell_payload.record_payload
 
     index =
-      if value == search_key do
+      if search_key == value do
         Index.add_candidate_row_id(index, row_id)
       else
         index
       end
 
-    dbg({search_key, value})
+    cond do
+      search_key <= value ->
+        # Everything's under the left most child.
+        do_load_page(
+          file,
+          index,
+          child_page_number,
+          opts
+        )
 
-    if search_key <= value do
-      # Everything's under the left most child.
-      do_load_page(
-        file,
-        index,
-        child_page_number,
-        opts
-      )
-    else
-      maybe_do_search_interior_page(file, num_cells, index, page_byte_offset, opts)
+      num_cells == 1 ->
+        :file.position(file, page_byte_offset + @byte_offset_interior_index_right_most_pointer)
+        <<right_most_child_page_number::32>> = IO.binread(file, 4)
+
+        index =
+          do_load_page(
+            file,
+            index,
+            child_page_number,
+            opts
+          )
+
+        do_load_page(
+          file,
+          index,
+          right_most_child_page_number,
+          opts
+        )
+
+      true ->
+        do_search_interior_page(file, num_cells, index, page_byte_offset, opts)
     end
   end
 
-  defp maybe_do_search_interior_page(
+  defp do_search_interior_page(
          file,
          num_cells,
          index,
@@ -216,16 +235,6 @@ defmodule IndexPageReader do
     end
   end
 
-  defp maybe_do_search_interior_page(file, num_cells, {index, {_, child_page_number}}, _, opts)
-       when num_cells == 1 do
-    do_load_page(
-      file,
-      index,
-      child_page_number,
-      opts
-    )
-  end
-
   defp search_leaf_page(file, %Index{} = index, page_number, opts) do
     page_size = Keyword.fetch!(opts, :page_size)
     page_byte_offset = (page_number - 1) * page_size
@@ -240,7 +249,7 @@ defmodule IndexPageReader do
       cell = read_leaf_cell(file, cell_idx, page_byte_offset)
       %RecordPayload{values: {value}, row_id: row_id} = cell.cell_payload.record_payload
 
-      if value == search_key do
+      if search_key == value do
         Index.add_candidate_row_id(index, row_id)
       else
         index

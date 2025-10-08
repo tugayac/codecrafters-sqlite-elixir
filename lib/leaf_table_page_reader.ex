@@ -107,10 +107,57 @@ defmodule LeafTablePageReader do
         ) :: Table.t()
   def load_page(file, %Table{} = table, opts) do
     page_number = Keyword.get(opts, :page_number, 1)
-
     page_byte_offset = (page_number - 1) * table.metadata.page_size
 
     validate_page_type(file, page_byte_offset, opts)
+
+    index = Keyword.get(opts, :index, nil)
+
+    if index do
+      do_load_page(file, table, index, opts)
+    else
+      do_load_page(file, table, nil, opts)
+    end
+  end
+
+  defp do_load_page(file, %Table{} = table, %Index{} = index, opts) do
+    page_number = Keyword.get(opts, :page_number, 1)
+    page_byte_offset = (page_number - 1) * table.metadata.page_size
+
+    select_opts = Keyword.get(opts, :select, nil)
+
+    case select_opts do
+      %Select{columns: [:count_all]} ->
+        Table.add_count_all(table, length(index.candidate_row_ids))
+
+      %Select{columns: selected_column_names} ->
+        table_columns = table.metadata.table_columns
+        column_names_to_indices = column_names_to_indices(table_columns)
+        opts = Keyword.put(opts, :column_names_to_indices, column_names_to_indices)
+
+        rows =
+          file
+          |> read_cells_by_row_ids(index.candidate_row_ids, page_byte_offset, opts)
+          |> select_columns(selected_column_names, opts)
+
+        table
+        |> Table.append_rows(rows)
+        |> Table.set_selected_columns(selected_column_names)
+
+      nil ->
+        table_columns = table.metadata.table_columns
+        column_names_to_indices = column_names_to_indices(table_columns)
+        opts = Keyword.put(opts, :column_names_to_indices, column_names_to_indices)
+
+        cells = read_cells_by_row_ids(file, index.candidate_row_ids, page_byte_offset, opts)
+
+        Table.append_rows(table, Enum.map(cells, & &1.cell_payload.record_payload))
+    end
+  end
+
+  defp do_load_page(file, %Table{} = table, _index, opts) do
+    page_number = Keyword.get(opts, :page_number, 1)
+    page_byte_offset = (page_number - 1) * table.metadata.page_size
 
     num_cells = read_num_cells(file, page_byte_offset, opts)
 
@@ -145,8 +192,6 @@ defmodule LeafTablePageReader do
     end
   end
 
-  def page_type_indicator, do: @page_type_indicator
-
   defp read_num_cells(file, page_byte_offset, opts) do
     byte_offset_leaf_table_start = byte_offset_leaf_table_start(opts)
 
@@ -158,6 +203,57 @@ defmodule LeafTablePageReader do
     <<num_cells::16>> = IO.binread(file, 2)
 
     num_cells
+  end
+
+  defp read_cells_by_row_ids(file, row_ids, page_byte_offset, opts) do
+    byte_offset_leaf_table_start = byte_offset_leaf_table_start(opts)
+    num_cells = read_num_cells(file, page_byte_offset, opts)
+
+    # Read all cell pointers first
+    cell_pointers =
+      0..(num_cells - 1)
+      |> Enum.map(fn cell_idx ->
+        byte_offset =
+          cell_idx * 2 + page_byte_offset + @byte_offset_cell_pointer_array +
+            byte_offset_leaf_table_start
+
+        :file.position(file, byte_offset)
+        <<cell_header_byte_offset::16>> = IO.binread(file, 2)
+
+        # Read the cell header to get the row_id
+        :file.position(file, page_byte_offset + cell_header_byte_offset)
+        {varint_size_bytes, _cell_payload_size_bytes} = get_varint(file)
+
+        {:ok, _start_of_rowid_varint} =
+          :file.position(file, page_byte_offset + cell_header_byte_offset + varint_size_bytes)
+
+        {_rowid_varint_bytes, row_id} = get_varint(file)
+
+        {row_id, cell_header_byte_offset}
+      end)
+      |> List.to_tuple()
+
+    {first_row_id, _} = elem(cell_pointers, 0)
+    {last_row_id, _} = elem(cell_pointers, tuple_size(cell_pointers) - 1)
+
+    row_ids
+    |> Enum.reduce([], fn row_id, cells ->
+      if row_id < first_row_id or row_id > last_row_id do
+        cells
+      else
+        {^row_id, cell_header_byte_offset} = binary_search_tuple(cell_pointers, row_id)
+
+        updated_opts =
+          case Keyword.get(opts, :select) do
+            %Select{} = select -> Keyword.put(opts, :select, %Select{select | where: nil})
+            _ -> opts
+          end
+
+        cell = read_cell(file, cell_header_byte_offset, page_byte_offset, updated_opts)
+
+        [cell | cells]
+      end
+    end)
   end
 
   defp read_cells(_, 0, _, _), do: []
@@ -342,5 +438,22 @@ defmodule LeafTablePageReader do
 
   defp byte_offset_leaf_table_start(opts) do
     Keyword.get(opts, :byte_offset_leaf_table_start, 0)
+  end
+
+  defp binary_search_tuple(tuple, target, left \\ 0, right \\ nil) when is_tuple(tuple) do
+    right = right || tuple_size(tuple) - 1
+
+    if left > right do
+      nil
+    else
+      mid = div(left + right, 2)
+      {mid_row_id, _} = elem(tuple, mid)
+
+      cond do
+        mid_row_id == target -> elem(tuple, mid)
+        mid_row_id < target -> binary_search_tuple(tuple, target, mid + 1, right)
+        mid_row_id > target -> binary_search_tuple(tuple, target, left, mid - 1)
+      end
+    end
   end
 end

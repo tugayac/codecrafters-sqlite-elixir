@@ -36,13 +36,13 @@ defmodule PageReader do
     file = load_sqlite_file(database_file_path)
 
     sqlite_schema_select_stmt =
-      "SELECT tbl_name, rootpage, sql FROM sqlite_schema WHERE tbl_name = '#{table_name}';"
+      "SELECT type, tbl_name, rootpage, sql FROM sqlite_schema WHERE tbl_name = '#{table_name}';"
 
     {:ok, select_stmt} = Parser.parse(sqlite_schema_select_stmt)
     sqlite_schema_opts = [select: select_stmt]
 
     case load_sqlite_schema_table(file, sqlite_schema_opts) do
-      %{rows: [{^table_name, <<root_page_number>>, create_table_sql}]} = sqlite_schema_table ->
+      %{rows: [{_, ^table_name, <<root_page_number>>, create_table_sql}]} = sqlite_schema_table ->
         {:ok, %CreateTable{table_name: ^table_name, columns: table_columns}} =
           Parser.parse(create_table_sql)
 
@@ -53,13 +53,16 @@ defmodule PageReader do
             table_columns: table_columns
           )
 
-        load_page(database_file_path, root_page_number, opts)
+        load_table_page(database_file_path, root_page_number, opts)
 
       %{rows: rows} = sqlite_schema_table ->
         [
-          {^table_name, <<table_root_page_number>>, create_table_sql},
-          {_, <<index_root_page_number>>, create_index_sql}
+          {"table", ^table_name, table_root_page_number, create_table_sql},
+          {"index", ^table_name, index_root_page_number, create_index_sql}
         ] = rows
+
+        table_root_page_number = :binary.decode_unsigned(table_root_page_number)
+        index_root_page_number = :binary.decode_unsigned(index_root_page_number)
 
         {:ok,
          %CreateIndex{index_name: index_name, table_name: ^table_name, columns: [index_column]}} =
@@ -69,15 +72,28 @@ defmodule PageReader do
         {:ok, index} = maybe_use_index(select_stmt, index_column)
         index = Index.set_index_name(index, index_name)
 
-        opts =
+        index_page_opts =
           Keyword.merge(opts,
             database_file: file,
             page_size: sqlite_schema_table.metadata.page_size,
             index: index
           )
 
-        load_page(database_file_path, index_root_page_number, opts)
-        |> dbg()
+        %Index{} =
+          index = load_index_page(database_file_path, index_root_page_number, index_page_opts)
+
+        {:ok, %CreateTable{table_name: ^table_name, columns: table_columns}} =
+          Parser.parse(create_table_sql)
+
+        table_opts =
+          Keyword.merge(opts,
+            database_file: file,
+            page_size: sqlite_schema_table.metadata.page_size,
+            table_columns: table_columns,
+            index: index
+          )
+
+        load_table_page(database_file_path, table_root_page_number, table_opts)
     end
   end
 
@@ -95,22 +111,6 @@ defmodule PageReader do
   end
 
   defp maybe_use_index(_, _), do: {:ok, nil}
-
-  @doc """
-  Loads the given page number.
-
-  For page numbers greater than 1, also loads the sqlite schema page and database header.
-  """
-  def load_page(database_file_path, 1, _opts) do
-    load_sqlite_schema_table(database_file_path)
-  end
-
-  def load_page(database_file_path, page_number, opts) do
-    case Keyword.fetch(opts, :index) do
-      {:ok, %Index{}} -> load_index_page(database_file_path, page_number, opts)
-      :error -> load_table_page(database_file_path, page_number, opts)
-    end
-  end
 
   defp load_index_page(database_file_path, page_number, opts) do
     file = Keyword.get_lazy(opts, :database_file, fn -> load_sqlite_file(database_file_path) end)
