@@ -238,9 +238,22 @@ defmodule LeafTablePageReader do
 
     row_ids
     |> Enum.reduce([], fn row_id, cells ->
+      # TODO: This shouldn't be necessary, as the `InteriorTablePageReader` module
+      # only reads leaf pages that are confirmed to contain the row id, based on the
+      # index.
       if row_id < first_row_id or row_id > last_row_id do
         cells
       else
+        # TODO: The binary search here may not be necessary. If the row_ids are sorted,
+        # then we can iterate through the leaf page cells in order, as we're guaranteed
+        # to find all the row ids.
+        #
+        # The binary search here requires us to read all the cells, and convert the list
+        # into a Tuple, which already costs at least O(n).
+        #
+        # An alternative could be to traverse the leaf page using binary search, without
+        # reading all the cells in (we have the starting offset for all cells in the cell
+        # pointer array).
         {^row_id, cell_header_byte_offset} = binary_search_tuple(cell_pointers, row_id)
 
         updated_opts =

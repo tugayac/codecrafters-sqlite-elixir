@@ -1,59 +1,15 @@
-[![progress-banner](https://backend.codecrafters.io/progress/sqlite/de5accc6-5bc5-4fd2-947e-1e0d6b82598d)](https://app.codecrafters.io/users/codecrafters-bot?r=2qF)
+# Overview
+This repo implements a rudimentary SQLite DB file in Elixir to demonstrate how one might read B-trees in Elixir.
 
-This is a starting point for Elixir solutions to the
-["Build Your Own SQLite" Challenge](https://codecrafters.io/challenges/sqlite).
+It was built for the ["Build Your Own SQLite" Challenge](https://codecrafters.io/challenges/sqlite) and passes all the stages.
 
-In this challenge, you'll build a barebones SQLite implementation that supports
-basic SQL queries like `SELECT`. Along the way we'll learn about
-[SQLite's file format](https://www.sqlite.org/fileformat.html), how indexed data
-is
-[stored in B-trees](https://jvns.ca/blog/2014/10/02/how-does-sqlite-work-part-2-btrees/)
-and more.
+> ⚠️ This implementation is meant for demo purposes ONLY and is not meant for production use.
+> There are a bunch of shortcuts taken and only a small subset of SQL keywords are supported.
+> TODOs were left in the codebase as a reminder for later refactoring.
 
-**Note**: If you're viewing this repo on GitHub, head over to
-[codecrafters.io](https://codecrafters.io) to try the challenge.
+## Sample Databases
 
-# Passing the first stage
-
-The entry point for your SQLite implementation is in `lib/main.ex`. Study and
-uncomment the relevant code, and push your changes to pass the first stage:
-
-```sh
-git commit -am "pass 1st stage" # any msg
-git push origin master
-```
-
-Time to move on to the next stage!
-
-# Stage 2 & beyond
-
-Note: This section is for stages 2 and beyond.
-
-1. Ensure you have `mix` installed locally
-1. Run `./your_program.sh` to run your program, which is implemented in
-   `lib/main.ex`.
-1. Commit your changes and run `git push origin master` to submit your solution
-   to CodeCrafters. Test output will be streamed to your terminal.
-
-# Sample Databases
-
-To make it easy to test queries locally, we've added a sample database in the
-root of this repository: `sample.db`.
-
-This contains two tables: `apples` & `oranges`. You can use this to test your
-implementation for the first 6 stages.
-
-You can explore this database by running queries against it like this:
-
-```sh
-$ sqlite3 sample.db "select id, name from apples"
-1|Granny Smith
-2|Fuji
-3|Honeycrisp
-4|Golden Delicious
-```
-
-There are two other databases that you can use:
+There are two databases that you can use:
 
 1. `superheroes.db`:
    - This is a small version of the test database used in the table-scan stage.
@@ -71,6 +27,32 @@ download them by running this script:
 ./download_sample_databases.sh
 ```
 
-If the script doesn't work for some reason, you can download the databases
-directly from
-[codecrafters-io/sample-sqlite-databases](https://github.com/codecrafters-io/sample-sqlite-databases).
+If the script doesn't work for some reason, you can download the databases directly from [codecrafters-io/sample-sqlite-databases](https://github.com/codecrafters-io/sample-sqlite-databases).
+
+## Supported SQL Queries
+
+The following SQL queries are supported:
+* You can get the total number of rows in a table (`WHERE` clauses are not supported): "SELECT COUNT(*) FROM superheroes"
+* You can query the `sqlite_schema` table: "SELECT tbl_name FROM sqlite_schema"
+* You must specify the columns to select (`*` is not supported): "SELECT id, name FROM companies"
+* You can only use a single column in the WHERE clause: "SELECT id, name FROM companies WHERE country = 'tonga'"
+
+While `CREATE TABLE` and `CREATE INDEX` statements can be parsed by the parser, running those commands won't do anything.
+
+See the `lib/lexer.ex` moduledocs for more details on supported SQL queries.
+
+## Sample Calls
+
+You can try the following queries:
+
+```bash
+./your_program.sh superheroes.db .dbinfo
+```
+
+```bash
+./your_program.sh superheroes.db .tables
+```
+
+```bash
+./your_program.sh companies.db "SELECT id, name FROM companies WHERE country = 'tonga'"
+```

@@ -29,3 +29,5 @@ erl_crash.dump
 app-*.tar
 
 .accomplish.toml
+
+.elixir_ls/

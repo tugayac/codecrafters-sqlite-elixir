@@ -1,4 +1,11 @@
 defmodule IndexPageReader do
+  @moduledoc """
+  Module for reading and interpreting both interior and leaf index pages.
+
+  Accumulates row ids of matching keys in the index, based on the given `WHERE` clause
+  (provided the column used in the `WHERE` clause is featured in an index).
+  """
+
   import Helpers
 
   # Byte offsets from the start of the page
@@ -187,6 +194,10 @@ defmodule IndexPageReader do
             # The same value can appear in multiple index pages, e.g.
             # when there are duplicate values in the indexed column. So we need to
             # search both the previous child page and the current child page.
+            #
+            # TODO: For indices with lots of duplicate values, multiple child index pages
+            # can contain the duplicate keys (not just this one and the next child index
+            # page). We need to visit ALL the child indices.
             index =
               do_load_page(
                 file,
